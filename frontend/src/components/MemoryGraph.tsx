@@ -1,5 +1,6 @@
 import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import ForceGraph2D from 'react-force-graph-2d';
+import type { ForceGraphMethods, LinkObject, NodeObject } from 'react-force-graph-2d';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { X, Sparkles } from 'lucide-react';
 import { emotionColor, EMOTION_GRADIENT } from '../lib/emotionColor';
@@ -87,7 +88,7 @@ export default function MemoryGraph({ token }: { token: string | null }) {
   const [eventsLoading, setEventsLoading] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const fgRef = useRef<any>(null);
+  const fgRef = useRef<ForceGraphMethods<NodeObject<PersonNode>, LinkObject<PersonNode, PersonLink>> | undefined>(undefined);
 
   useEffect(() => {
     fetch(`${API_BASE}/api/graph/persons`, {
@@ -146,7 +147,7 @@ export default function MemoryGraph({ token }: { token: string | null }) {
   }, [data.links]);
 
   const renderNode = useCallback(
-    (node: any, ctx: CanvasRenderingContext2D, globalScale: number) => {
+    (node: NodeObject<PersonNode>, ctx: CanvasRenderingContext2D, globalScale: number) => {
       if (node.x === undefined || node.y === undefined) return;
 
       const radius = radiusOf(node);
@@ -194,10 +195,12 @@ export default function MemoryGraph({ token }: { token: string | null }) {
   );
 
   const renderLink = useCallback(
-    (link: any, ctx: CanvasRenderingContext2D) => {
-      const start = link.source;
-      const end = link.target;
-      if (!start || !end || start.x === undefined || end.x === undefined) return;
+    (link: LinkObject<PersonNode, PersonLink>, ctx: CanvasRenderingContext2D) => {
+      // d3-force replaces the id strings with node objects once the simulation starts.
+      const start = typeof link.source === 'object' ? (link.source as PersonNode) : null;
+      const end = typeof link.target === 'object' ? (link.target as PersonNode) : null;
+      if (!start || !end || start.x === undefined || end.x === undefined
+        || start.y === undefined || end.y === undefined) return;
 
       const startR = radiusOf(start) + 3;
       const endR = radiusOf(end) + 3;
@@ -239,7 +242,7 @@ export default function MemoryGraph({ token }: { token: string | null }) {
   }, [data, dimensions]);
 
   const handleNodeClick = useCallback(
-    (node: any) => {
+    (node: NodeObject<PersonNode>) => {
       const person = node as PersonNode;
       setSelectedPerson(person);
       setPersonEvents([]);
@@ -288,7 +291,7 @@ export default function MemoryGraph({ token }: { token: string | null }) {
           width={dimensions.width}
           height={dimensions.height}
           graphData={data}
-          nodeLabel={(node: any) =>
+          nodeLabel={(node: NodeObject<PersonNode>) =>
             `${node.label}｜${node.relationship || '關係未編譯'}｜${node.event_count} 次互動`
           }
           nodeCanvasObject={renderNode}
@@ -296,7 +299,7 @@ export default function MemoryGraph({ token }: { token: string | null }) {
           backgroundColor="transparent"
           onNodeClick={handleNodeClick}
           onBackgroundClick={() => setSelectedPerson(null)}
-          onNodeDragEnd={(node: any) => {
+          onNodeDragEnd={(node: NodeObject<PersonNode>) => {
             node.fx = node.x;
             node.fy = node.y;
           }}
@@ -429,8 +432,8 @@ export default function MemoryGraph({ token }: { token: string | null }) {
                       <YAxis domain={[0, 100]} stroke="#94a3b8" fontSize={10} width={28} />
                       <Tooltip
                         contentStyle={{ backgroundColor: 'rgba(35, 41, 49, 0.96)', borderColor: '#353e49', borderRadius: '8px' }}
-                        labelFormatter={(month: any) => formatMonth(String(month))}
-                        formatter={(value: any, name: any) => [
+                        labelFormatter={(month) => formatMonth(String(month))}
+                        formatter={(value, name) => [
                           value, name === 'avg_score' ? '平均情緒' : '互動次數'
                         ]}
                       />

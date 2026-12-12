@@ -8,6 +8,7 @@ import PersonCompare from './PersonCompare';
 import { DashboardIcon } from './Icons';
 import { apiFetch } from '../lib/api';
 
+const SHOW_MONTHLY_REVIEW = false;
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
 interface DashboardProps {
@@ -99,12 +100,7 @@ export default function Dashboard({ token }: DashboardProps) {
       });
   }, [token]);
 
-  // 頁面載入時自動抓取當月摘要（不強制重新生成，優先讀快取）
-  useEffect(() => {
-    if (token) {
-      fetchMonthlySummary(summaryYear, summaryMonth, false);
-    }
-  }, [token]);
+  // 月度回顧目前隱藏（SHOW_MONTHLY_REVIEW）；隱藏期間不自動呼叫，避免每次開儀表板都消耗 AI 額度。
 
   if (loading) {
     return (
@@ -135,8 +131,8 @@ export default function Dashboard({ token }: DashboardProps) {
         </button>
       </div>
 
-      {/* 該月日記回顧 (暫時隱藏) */}
-      {false && (
+      {/* 該月日記回顧：等 AI 額度策略確定後把 SHOW_MONTHLY_REVIEW 改成 true */}
+      {SHOW_MONTHLY_REVIEW && (
       <div className="rounded-2xl p-5" style={{ backgroundColor: 'var(--color-m-panel)', border: '1px solid var(--color-m-border)' }}>
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 mb-4">
           <div className="flex items-center gap-2">
@@ -376,8 +372,8 @@ export default function Dashboard({ token }: DashboardProps) {
                   contentStyle={{ backgroundColor: 'var(--color-m-panel-alt)', borderColor: 'var(--color-m-border)', borderRadius: '8px', color: 'var(--color-m-text)' }}
                   itemStyle={{ color: 'var(--color-m-accent2)' }}
                   labelStyle={{ color: 'var(--color-m-text)', fontWeight: 'bold', marginBottom: '4px' }}
-                  formatter={(value: any, _name: any, props: any) => [
-                    `${value} 分 (主要話題: ${props.payload.main_topic})`, '情緒分數'
+                  formatter={(value, _name, item) => [
+                    `${value} 分 (主要話題: ${(item?.payload as { main_topic?: string } | undefined)?.main_topic ?? ''})`, '情緒分數'
                   ]}
                 />
                 <Line type="monotone" dataKey="score" stroke="var(--color-m-accent1)" strokeWidth={2.5} dot={false} activeDot={{ r: 5, fill: 'var(--color-m-accent2)', stroke: 'var(--color-m-panel)', strokeWidth: 2 }} />
@@ -398,7 +394,7 @@ export default function Dashboard({ token }: DashboardProps) {
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--color-m-border)" horizontal={true} vertical={false} />
                 <XAxis type="number" stroke="var(--color-m-muted)" fontSize={12} />
                 <YAxis dataKey="name" type="category" stroke="var(--color-m-muted)" fontSize={12} width={80} />
-                <Tooltip cursor={{ fill: 'var(--color-m-hover)' }} contentStyle={{ backgroundColor: 'var(--color-m-panel-alt)', borderColor: 'var(--color-m-border)', borderRadius: '8px' }} itemStyle={{ color: 'var(--color-m-accent2)' }} formatter={(value: any) => [`${value} 次`, '出現次數']} />
+                <Tooltip cursor={{ fill: 'var(--color-m-hover)' }} contentStyle={{ backgroundColor: 'var(--color-m-panel-alt)', borderColor: 'var(--color-m-border)', borderRadius: '8px' }} itemStyle={{ color: 'var(--color-m-accent2)' }} formatter={(value) => [`${value} 次`, '出現次數']} />
                 <Bar dataKey="value" radius={[0, 4, 4, 0]}>
                   {(stats.keyword_distribution || []).map((_entry, index) => (
                     <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />

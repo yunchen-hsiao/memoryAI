@@ -1,130 +1,184 @@
 """
-entity_profile_service.py — 匯入日記後，針對本次提到的人物做局部更新
+Person profiles ("核心人物檔案").
 
-與 backend/scripts/build_entities.py 的差異：
-- build_entities.py 是全量重跑，會重新統計整個資料庫的關鍵字頻率，
-  對所有達門檻的實體重新側寫（成本高，適合手動觸發）。
-- update_entity_profiles() 只處理呼叫端傳入的人名清單（例如剛匯入的日記
-  裡提到的人），不做全庫關鍵字統計，適合每次匯入後自動、輕量地觸發。
+One implementation shared by:
+- the import flow (update only the people mentioned in the new diary), and
+- scripts/build_entities.py (full rebuild over all memories).
 
-門檻與側寫邏輯（是否為人物、side-profile 產生方式）沿用 build_entities.py
-的既有標準：至少 2 次互動才建檔，AI 判斷是否為人物並產生 description/relationship。
+Profiles (description / relationship) are personality analyses of real people, so they
+are encrypted at rest like every other piece of diary-derived text. ``name`` stays
+plaintext because chat matching and the person graph look people up by name.
 """
 
-import os
+from __future__ import annotations
+
 import json
-import datetime
-from google import genai
-from google.genai import types
-from supabase import create_client, Client
+import logging
+import os
+import time
+from typing import Callable
 
-from security import decrypt_text
+from security import decrypt_text, encrypt_text
+from services.llm import genai_client, with_retries
+from services.memory_index import fetch_all
+from services.settings import GENERIC_KEYWORDS, self_reference_names, utc_now_iso
 
-_supabase: Client | None = None
-_genai_client = None
+logger = logging.getLogger(__name__)
+
+MIN_MENTIONS = 2
+MAX_PROFILE_SOURCE_CHARS = 24_000
+_supabase = None
 
 
-def _get_supabase() -> Client:
+def _get_supabase():
     global _supabase
     if _supabase is None:
+        from supabase import create_client
+
         _supabase = create_client(
-            os.environ.get("SUPABASE_URL"),
-            os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or os.environ.get("SUPABASE_KEY")
+            os.environ["SUPABASE_URL"],
+            os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or os.environ["SUPABASE_KEY"],
         )
     return _supabase
 
 
-def _get_genai_client():
-    global _genai_client
-    if _genai_client is None:
-        _genai_client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY"))
-    return _genai_client
+def profile_model() -> str:
+    return os.environ.get("GEMINI_PROFILE_MODEL", "gemini-3.5-flash")
 
 
-def _build_profile_prompt(entity_name: str, memories_text: str) -> str:
+def build_profile_prompt(entity_name: str, memories_text: str) -> str:
     return f"""
-    你是一個頂尖的人類行為分析師。以下是日記主人與關鍵字「{entity_name}」過去的互動紀錄。
-    首先，請判斷「{entity_name}」是不是一個具體的「人物」或「真實生活中的實體群體」（例如：室友、學姐、同事）。如果它只是一個地點（如台北）、一門課（如Linux課）、一個物品、專案或抽象概念（如資料庫、分組），請直接回傳 {{"is_person": false}}。
+你是一個細心的人際關係分析師。以下是日記主人與關鍵字「{entity_name}」過去的互動紀錄。
+首先，判斷「{entity_name}」是不是具體的「人物」或「真實生活中的人群」（例如：室友、學姐、同事）。
+如果它是地點（如台北）、課程、物品、專案或抽象概念，請只回傳 {{"is_person": false}}。
 
-    如果確定是人物，請根據這些互動，對「{entity_name}」進行深度的人格側寫與行為分析。
+如果是人物，請只根據下面的互動紀錄整理：
+{{
+  "is_person": true,
+  "description": "{entity_name} 在這些紀錄中呈現的行為模式、溝通方式與常見情境（100-200字）。只寫紀錄能支持的觀察，推測請用「可能」，不要下診斷或貼人格標籤。",
+  "relationship": "他與日記主人的關係（一句話）"
+}}
+只輸出 JSON。
 
-    請以 JSON 格式輸出，只輸出 JSON，不要有其他廢話：
-    {{
-        "is_person": true,
-        "description": "關於 {entity_name} 的性格特質、行為模式、潛在 MBTI（若能推測）、溝通風格等詳細的分析報告（約100-200字）。",
-        "relationship": "他與使用者之間的關係狀態（例如：關係緊密的大學同學、經常交流的朋友等，簡短一句話）。"
-    }}
-
-    【互動歷史資料】：
-    {memories_text}
-    """
+【互動紀錄】
+{memories_text}
+"""
 
 
-def update_entity_profiles(user_id: str, names: list[str]) -> None:
-    """
-    只針對傳入的人名重新產生 description/relationship，不做全庫關鍵字統計。
-    任何單一人物側寫失敗都不影響其他人物的處理。
-    """
-    names = [n.strip() for n in (names or []) if n and n.strip()]
-    if not names:
+def load_decrypted_memories(supabase, user_id: str) -> list[dict]:
+    rows = fetch_all(
+        lambda: supabase.table("memories").select("id, summary, content, keywords, diary_date")
+        .eq("user_id", user_id).order("diary_date").order("id")
+    )
+    for row in rows:
+        row["summary"] = decrypt_text(row.get("summary") or "")
+        row["content"] = decrypt_text(row.get("content") or "")
+        row["keywords"] = [decrypt_text(k) for k in (row.get("keywords") or []) if k]
+    return rows
+
+
+def related_memories(memories: list[dict], name: str) -> list[dict]:
+    return [m for m in memories if name in (m.get("keywords") or []) or name in (m.get("summary") or "")]
+
+
+def candidate_names(memories: list[dict], limit: int = 15) -> list[str]:
+    excluded = self_reference_names() | GENERIC_KEYWORDS
+    counts: dict[str, int] = {}
+    for memory in memories:
+        for keyword in set(memory.get("keywords") or []):
+            if not keyword or len(keyword) > 10 or keyword in excluded:
+                continue
+            counts[keyword] = counts.get(keyword, 0) + 1
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    return [name for name, count in ranked if count >= MIN_MENTIONS][:limit]
+
+
+def _generate_profile(entity_name: str, related: list[dict]) -> dict:
+    from google.genai import types
+
+    lines, used = [], 0
+    for memory in reversed(related):  # newest first so the budget keeps recent context
+        line = f"[{memory['diary_date']}] {memory.get('content') or memory.get('summary')}"
+        if used + len(line) > MAX_PROFILE_SOURCE_CHARS:
+            break
+        lines.append(line)
+        used += len(line)
+    prompt = build_profile_prompt(entity_name, "\n".join(reversed(lines)))
+    response = with_retries(lambda: genai_client().models.generate_content(
+        model=profile_model(),
+        contents=prompt,
+        config=types.GenerateContentConfig(response_mime_type="application/json"),
+    ))
+    profile = json.loads(response.text)
+    if not isinstance(profile, dict):
+        raise ValueError("profile response is not a JSON object")
+    return profile
+
+
+def _save_profile(supabase, user_id: str, name: str, profile: dict) -> None:
+    if not profile.get("is_person", True):
+        supabase.table("entities").delete().eq("name", name).eq("user_id", user_id).execute()
         return
+    record = {
+        "description": encrypt_text(str(profile.get("description") or "")[:3000]),
+        "relationship": encrypt_text(str(profile.get("relationship") or "")[:300]),
+        "updated_at": utc_now_iso(),
+    }
+    existing = supabase.table("entities").select("id").eq("name", name).eq("user_id", user_id).limit(1).execute()
+    if existing.data:
+        supabase.table("entities").update(record).eq("id", existing.data[0]["id"]).execute()
+    else:
+        supabase.table("entities").insert({"user_id": user_id, "name": name, **record}).execute()
+
+
+def _sync_graph_person_labels(supabase, user_id: str) -> None:
+    try:
+        import graph_db
+
+        if not graph_db.is_configured():
+            return
+        names = [row["name"] for row in supabase.table("entities").select("name")
+                 .eq("user_id", user_id).execute().data or [] if row.get("name")]
+        graph_db.sync_person_labels(user_id, names)
+    except Exception:  # noqa: BLE001 - labels are cosmetic; never fail profiling for them
+        logger.info("graph_person_label_sync_skipped")
+
+
+def update_entity_profiles(user_id: str, names: list[str],
+                           progress: Callable[[str], None] | None = None,
+                           pause_seconds: float = 0.0) -> dict:
+    """(Re)build profiles for ``names``. One failure never stops the others."""
+    excluded = self_reference_names() | GENERIC_KEYWORDS
+    names = [n.strip() for n in (names or []) if n and n.strip() and n.strip() not in excluded]
+    result = {"updated": 0, "skipped": 0, "failed": 0}
+    if not names:
+        return result
 
     supabase = _get_supabase()
-    client = _get_genai_client()
-
-    memories_res = supabase.table("memories").select("id, summary, content, keywords, topic, diary_date") \
-        .eq("user_id", user_id).execute()
-    memories = memories_res.data or []
-    for m in memories:
-        m['summary'] = decrypt_text(m.get('summary', ''))
-        m['content'] = decrypt_text(m.get('content', ''))
-        m['keywords'] = [decrypt_text(k) for k in (m.get('keywords') or [])]
-
-    if not memories:
-        return
-
-    for entity_name in names:
-        related = [
-            m for m in memories
-            if entity_name in (m.get('keywords') or []) or entity_name in (m.get('summary') or '')
-        ]
-        # 沿用 build_entities.py 的門檻：至少 2 次互動才建檔
-        if len(related) < 2:
+    memories = load_decrypted_memories(supabase, user_id)
+    for name in names:
+        related = related_memories(memories, name)
+        if len(related) < MIN_MENTIONS:
+            result["skipped"] += 1
             continue
-
-        memories_text = "\n".join(
-            f"[{m['diary_date']}] {m.get('content', m['summary'])}" for m in related
-        )
-        prompt = _build_profile_prompt(entity_name, memories_text)
-
         try:
-            response = client.models.generate_content(
-                model='gemini-3.5-flash',
-                contents=prompt,
-                config=types.GenerateContentConfig(response_mime_type="application/json")
-            )
-            profile = json.loads(response.text)
+            if progress:
+                progress(name)
+            _save_profile(supabase, user_id, name, _generate_profile(name, related))
+            result["updated"] += 1
+        except Exception as error:  # noqa: BLE001
+            result["failed"] += 1
+            logger.warning("entity_profile_failed", extra={"error_type": type(error).__name__})
+        if pause_seconds:
+            time.sleep(pause_seconds)
 
-            if not profile.get("is_person", True):
-                supabase.table("entities").delete().eq("name", entity_name).eq("user_id", user_id).execute()
-                continue
+    _sync_graph_person_labels(supabase, user_id)
+    return result
 
-            now_iso = datetime.datetime.now(datetime.UTC).isoformat()
-            existing = supabase.table("entities").select("id").eq("name", entity_name).eq("user_id", user_id).execute()
-            if existing.data:
-                supabase.table("entities").update({
-                    "description": profile["description"],
-                    "relationship": profile["relationship"],
-                    "updated_at": now_iso
-                }).eq("id", existing.data[0]["id"]).execute()
-            else:
-                supabase.table("entities").insert({
-                    "user_id": user_id,
-                    "name": entity_name,
-                    "description": profile["description"],
-                    "relationship": profile["relationship"],
-                    "updated_at": now_iso
-                }).execute()
-        except Exception as e:
-            print(f"⚠️ update_entity_profiles: 編譯 {entity_name} 失敗，略過此人物: {e}")
-            continue
+
+def rebuild_all_entity_profiles(user_id: str, progress: Callable[[str], None] | None = None) -> dict:
+    """Full rebuild: pick the most-mentioned keywords and profile each one."""
+    supabase = _get_supabase()
+    names = candidate_names(load_decrypted_memories(supabase, user_id))
+    # Gemini free tier is ~15 requests/minute; pause between people.
+    return update_entity_profiles(user_id, names, progress=progress, pause_seconds=4.5)

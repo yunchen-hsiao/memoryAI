@@ -21,3 +21,9 @@ scripts/embedding_backup_*.json
 
 # 開發用測試腳本輸出
 *.log
+
+# 任何本機虛擬環境（例如 _test_venv）與測試
+*venv*/
+tests/
+.pytest_cache/
+requirements-dev.txt

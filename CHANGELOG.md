@@ -4,6 +4,47 @@
 
 ---
 
+## 📅 2026-12-12 | 分支 `claude/improvements`：NotebookLM 式聊天、Neo4j 備援、資料正確性修正
+
+### NotebookLM 式「以來源為準」聊天
+- 回答中的 `[S#]` 可點開看完整原文（新 API：`GET /api/memories/{id}`）；不存在的引用編號會被自動刪除。
+- 新增「來源範圍」：可指定人物與日期；範圍內所有事件依時間排序交給 AI，不只取前幾名相似結果。
+- 問題中的「上個月」「8月」「去年三月」「過去兩週」等會自動轉成日期範圍。
+- 追問（「那他後來呢？」）沿用上一輪的人物與主題做檢索。
+- 每則回答附 3 個延伸問題；空白對話提供範例問題；對話在重新整理後保留（sessionStorage）。
+- 證據上限從 8 則 / 5,600 字提高到 12 則詳細原文 + 最多 80 則時間軸摘要。
+
+### 人物關係圖與 Neo4j
+- Neo4j 沒設定或被刪除時，人物圖、人物詳情、人物對比、聊天的人物檢索自動改用 Supabase 計算。
+- 圖結構 v2：移除跨使用者共用的 `Date` 節點、建立索引、只重算受影響的關鍵字次數、`:Person` 標籤、批次重建。
+- 新腳本 `rebuild_graph.py`（`--check` / `--all` / `--wipe`）；`build_graph.py`、`reconcile_graph.py` 改為它的別名。
+- Graph outbox 不再以明文保存人名。
+- 重建說明：`docs/NEO4J_REBUILD.md`。
+
+### 資料正確性
+- **時區**：聊天與歸檔改用使用者時區（原本用伺服器 UTC，台灣早上 8 點前會記成前一天）。
+- **向量**：每個事件的 embedding 只使用該事件自己的原文（原本附上整天日記，導致同一天事件幾乎無法區分）；儲存用 `RETRIEVAL_DOCUMENT`、查詢用 `RETRIEVAL_QUERY`。建議執行一次 `reembed_memories.py`。
+- **1000 筆上限**：儀表板、熱力圖、人物總覽、人物檔案編譯、圖重建原本最多只讀 1000 筆記憶，現在會分頁讀完。
+- **AI 輸出驗證**：情緒分數、重要度會限制在合法範圍；`exact_quote` 必須真的出現在原文，否則改存最接近的原始段落；429/5xx 自動退避重試。
+- **匯入**：一天的事件一次批次寫入；新增 `content_hash` 唯一索引防止重試時重複建立事件。
+
+### 隱私
+- 「前情提要」改為加密儲存，並保留歷史版本（可還原）。
+- 歸檔對話時，前情提要只在使用者確認後才更新（原本產生草稿時就被改寫）。
+- 人物側寫（description / relationship）改為加密儲存；`rotate_encryption.py` 可把既有明文資料加密。
+- 移除寫死在程式碼裡的本人姓名，改用 `SELF_REFERENCE_NAMES` 環境變數。
+- 支援 `MultiFernet` 金鑰輪替（`ENCRYPTION_KEYS_PREVIOUS`）。
+- 隱私說明改為正確描述：伺服器端加密，不是端到端加密。
+
+### 工程品質
+- `main.py`（2,178 行）拆成 `routers/`、`services/`、`schemas.py`、`app_core.py`。
+- 新增 42 個 pytest 測試（含以假 Supabase 跑完整 API 流程）與 GitHub Actions CI。
+- 前端 ESLint 從 24 errors 降到 0；各分頁改為 lazy load，主程式 bundle 從約 1.19 MB 降到約 600 kB。
+- 儀表板不再於隱藏月度回顧時自動呼叫 AI。
+- `start-dev.ps1` 一鍵啟動 API、worker 與前端；新增 `.env.example`；`.dockerignore` 排除所有 venv；Vercel 加上安全標頭。
+
+---
+
 ## 📅 2026-08-31 | 專案架構全面升級：可靠性、安全性與可觀測性
 
 ### 核心架構重構 (Phase 3-4)

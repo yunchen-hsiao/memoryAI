@@ -93,12 +93,16 @@ def fetch_all_memories():
 
 
 def build_embedding_text(row: dict) -> str:
-    content = decrypt_text(row.get("content") or "")
-    topic = decrypt_text(row.get("topic") or "")
-    summary = decrypt_text(row.get("summary") or "")
-    keywords = [decrypt_text(k) for k in (row.get("keywords") or [])]
-    diary_date = row.get("diary_date") or ""
-    return f"[{diary_date}] 標籤:{topic} - {summary}。相關細節：{', '.join(keywords)}。原文：{content}"
+    """Must stay identical to services.ai_events.build_document_embedding_text."""
+    from services.ai_events import build_document_embedding_text
+
+    return build_document_embedding_text(
+        row.get("diary_date") or "",
+        decrypt_text(row.get("topic") or ""),
+        decrypt_text(row.get("summary") or ""),
+        [decrypt_text(k) for k in (row.get("keywords") or [])],
+        decrypt_text(row.get("content") or ""),
+    )
 
 
 def main():
