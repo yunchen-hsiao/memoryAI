@@ -507,7 +507,7 @@ function App() {
         {activeTab === 'import' ? (
           <div className="flex-1 min-h-0 overflow-y-auto w-full h-full">
             <Suspense fallback={<div className="p-6 text-sm" style={{ color: 'var(--color-m-muted)' }}>載入中...</div>}>
-              <BatchImport token={session?.access_token || null} />
+              <BatchImport />
             </Suspense>
           </div>
         ) : (

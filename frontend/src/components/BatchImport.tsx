@@ -1,14 +1,12 @@
 import { useState } from 'react';
 import { UploadCloud, CheckCircle, AlertCircle, RefreshCw } from 'lucide-react';
-import { apiFetch } from '../lib/api';
+import { ApiError, apiFetch, freshAuthHeader } from '../lib/api';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
-interface BatchImportProps {
-  token: string | null;
-}
-
-export default function BatchImport({ token }: BatchImportProps) {
+// The access token is fetched fresh for every request (see freshAuthHeader), because a
+// long import can outlive the hour-long token the page started with.
+export default function BatchImport() {
   const [text, setText] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
   const [progress, setProgress] = useState({ current: 0, total: 0 });
@@ -60,42 +58,59 @@ export default function BatchImport({ token }: BatchImportProps) {
     let skipCount = 0;
     let failedCount = 0;
 
+    const failedDates: string[] = [];
+    let sessionExpired = false;
+
+    const importOne = async (date: string, content: string, forceRefresh: boolean) =>
+      apiFetch<{ skipped?: boolean; inserted_count?: number }>(`${API_BASE}/api/import/single`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(await freshAuthHeader(forceRefresh)) },
+        body: JSON.stringify({ date_str: date, content })
+      });
+
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i];
       setProgress({ current: i + 1, total: entries.length });
       setMessage(`正在處理 ${entry.date}...`);
 
       try {
-        const data = await apiFetch<{
-          skipped?: boolean;
-          inserted_count?: number;
-        }>(`${API_BASE}/api/import/single`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-          },
-          body: JSON.stringify({
-            date_str: entry.date,
-            content: entry.content
-          })
-        });
+        let data;
+        try {
+          data = await importOne(entry.date, entry.content, false);
+        } catch (err) {
+          // Login token expired during a long import: refresh once and retry this day.
+          if (!(err instanceof ApiError) || err.status !== 401) throw err;
+          data = await importOne(entry.date, entry.content, true);
+        }
 
         if (data.skipped) {
           skipCount++;
         } else {
-          successCount += data.inserted_count || 1;
+          successCount += data.inserted_count || 0;
         }
       } catch (err) {
         failedCount++;
+        failedDates.push(entry.date);
         console.error(`Request failed for ${entry.date}:`, err);
+        if (err instanceof ApiError && err.status === 401) {
+          sessionExpired = true;
+          failedCount += entries.length - i - 1;
+          break;
+        }
       }
+    }
+
+    if (sessionExpired) {
+      setIsProcessing(false);
+      setStatus('error');
+      setMessage(`登入已失效，已停止匯入：成功 ${successCount} 筆、略過 ${skipCount} 天。請重新登入後再按一次匯入，已完成的日期會自動略過。`);
+      return;
     }
 
     setIsProcessing(false);
     if (failedCount > 0) {
       setStatus('error');
-      setMessage(`匯入部分完成：成功 ${successCount} 筆、略過 ${skipCount} 筆、失敗 ${failedCount} 天。失敗日期請稍後重新匯入。`);
+      setMessage(`匯入部分完成：成功 ${successCount} 筆、略過 ${skipCount} 天、失敗 ${failedCount} 天（${failedDates.join('、')}）。直接再按一次匯入即可，已完成的日期會自動略過。`);
       return;
     }
 
