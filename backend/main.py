@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 import app_core  # noqa: F401 - loads .env, validates config, configures logging
 from observability import new_request_id, request_id_context
-from routers import chat, dashboard, graph, imports, memories, people, system
+from routers import chat, dashboard, graph, imports, memories, people, reports, system
 
 logger = logging.getLogger("memoryai")
 
@@ -60,7 +60,7 @@ async def request_observability_middleware(request: Request, call_next):
 
 # Order matters: dashboard registers /api/memories/monthly_summary, which must come
 # before memories' /api/memories/{memory_id}.
-for module in (system, dashboard, memories, imports, chat, graph, people):
+for module in (system, dashboard, memories, imports, chat, graph, people, reports):
     app.include_router(module.router)
 
 

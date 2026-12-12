@@ -116,6 +116,9 @@ def _generate_profile(entity_name: str, related: list[dict]) -> dict:
 
 
 def _save_profile(supabase, user_id: str, name: str, profile: dict) -> None:
+    existing = supabase.table("entities").select("*").eq("name", name).eq("user_id", user_id).limit(1).execute().data
+    if existing and existing[0].get("profile_locked"):
+        return  # the user wrote this profile by hand
     if not profile.get("is_person", True):
         supabase.table("entities").delete().eq("name", name).eq("user_id", user_id).execute()
         return
@@ -124,9 +127,8 @@ def _save_profile(supabase, user_id: str, name: str, profile: dict) -> None:
         "relationship": encrypt_text(str(profile.get("relationship") or "")[:300]),
         "updated_at": utc_now_iso(),
     }
-    existing = supabase.table("entities").select("id").eq("name", name).eq("user_id", user_id).limit(1).execute()
-    if existing.data:
-        supabase.table("entities").update(record).eq("id", existing.data[0]["id"]).execute()
+    if existing:
+        supabase.table("entities").update(record).eq("id", existing[0]["id"]).execute()
     else:
         supabase.table("entities").insert({"user_id": user_id, "name": name, **record}).execute()
 
@@ -156,6 +158,10 @@ def update_entity_profiles(user_id: str, names: list[str],
         return result
 
     supabase = _get_supabase()
+    from services.people_admin import load_exclusions
+
+    excluded_by_user = load_exclusions(supabase, user_id)
+    names = [n for n in names if n not in excluded_by_user]
     memories = load_decrypted_memories(supabase, user_id)
     for name in names:
         related = related_memories(memories, name)

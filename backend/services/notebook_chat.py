@@ -167,6 +167,8 @@ def build_evidence(
     detail_ids: list[str],
     detail_memories: dict[str, dict],
     timeline_memories: list[dict] | None = None,
+    max_timeline: int | None = None,
+    detail_budget: int | None = None,
 ) -> EvidencePack:
     """
     detail_memories: id -> decrypted {diary_date, diary_time, topic, summary, content, emotion_score}
@@ -178,12 +180,13 @@ def build_evidence(
     chosen: dict[str, dict] = {}
     detail_set: set[str] = set()
     used = 0
+    budget = detail_budget or DETAIL_CHAR_BUDGET
     for memory_id in detail_ids:
         memory = detail_memories.get(memory_id)
-        if not memory or used >= DETAIL_CHAR_BUDGET:
+        if not memory or used >= budget:
             continue
         text = memory.get("content") or memory.get("summary") or ""
-        excerpt = compact(text, min(SOURCE_EXCERPT_CHARS, DETAIL_CHAR_BUDGET - used))
+        excerpt = compact(text, min(SOURCE_EXCERPT_CHARS, budget - used))
         if not excerpt:
             continue
         used += len(excerpt)
@@ -196,8 +199,8 @@ def build_evidence(
             timeline_memories,
             key=lambda m: (-(m.get("importance_weight") or 3), m.get("diary_date") or ""),
         )
-        budget = max(TIMELINE_MAX_EVENTS - len(chosen), 0)
-        extra = [m for m in ordered if str(m["id"]) not in chosen][:budget]
+        room = max((max_timeline or TIMELINE_MAX_EVENTS) - len(chosen), 0)
+        extra = [m for m in ordered if str(m["id"]) not in chosen][:room]
         pack.timeline_truncated = len(chosen) + len(extra) < len(timeline_memories)
         for memory in extra:
             chosen[str(memory["id"])] = memory

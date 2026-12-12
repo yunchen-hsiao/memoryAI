@@ -3,7 +3,7 @@ import type { Session } from '@supabase/supabase-js'
 import './index.css'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Trash2, Menu, X, AlertCircle } from 'lucide-react'
+import { Trash2, Menu, X, AlertCircle, Users, FileText } from 'lucide-react'
 import { BrainIcon, DashboardIcon, TimelineIcon, UploadIcon, ShieldIcon, LogoutIcon, MoonIcon, SunIcon } from './components/Icons'
 import AuthScreen from './components/AuthScreen'
 import { supabase } from './supabase'
@@ -14,6 +14,8 @@ import ChatScopeBar from './components/ChatScopeBar'
 const Dashboard = lazy(() => import('./components/Dashboard'))
 const MemoryTimeline = lazy(() => import('./components/MemoryTimeline'))
 const BatchImport = lazy(() => import('./components/BatchImport'))
+const PeoplePage = lazy(() => import('./components/PeoplePage'))
+const ReportsPage = lazy(() => import('./components/ReportsPage'))
 import SourceViewer from './components/SourceViewer'
 import type { ChatScope, ChatSource, RetrievalInfo } from './lib/chatTypes'
 import { EMPTY_SCOPE, browserTimezone, isScopeActive, linkCitations } from './lib/chatTypes'
@@ -95,7 +97,7 @@ interface ChatMessage {
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
 function App() {
-  const [activeTab, setActiveTab] = useState<'chat' | 'dashboard' | 'timeline' | 'import'>('dashboard')
+  const [activeTab, setActiveTab] = useState<'chat' | 'dashboard' | 'timeline' | 'people' | 'reports' | 'import'>('dashboard')
   const [healthStatus, setHealthStatus] = useState<string>('Checking backend...')
   const [messages, setMessages] = useState<ChatMessage[]>(loadStoredMessages)
   const [chatScope, setChatScope] = useState<ChatScope>(EMPTY_SCOPE)
@@ -402,6 +404,12 @@ function App() {
             <button onClick={() => setActiveTab('timeline')} className={navBtnClass()} style={activeTab === 'timeline' ? s.navActive : s.navInactive}>
               <TimelineIcon size={16} /> 記憶時光機
             </button>
+            <button onClick={() => setActiveTab('people')} className={navBtnClass()} style={activeTab === 'people' ? s.navActive : s.navInactive}>
+              <Users size={16} /> 人物
+            </button>
+            <button onClick={() => setActiveTab('reports')} className={navBtnClass()} style={activeTab === 'reports' ? s.navActive : s.navInactive}>
+              <FileText size={16} /> 報告
+            </button>
             <button onClick={() => setActiveTab('import')} className={navBtnClass()} style={activeTab === 'import' ? s.navActive : s.navInactive}>
               <UploadIcon size={16} /> 批次匯入
             </button>
@@ -465,6 +473,8 @@ function App() {
             { tab: 'chat', label: '記憶對話', Icon: BrainIcon },
             { tab: 'dashboard', label: '大腦儀表板', Icon: DashboardIcon },
             { tab: 'timeline', label: '記憶時光機', Icon: TimelineIcon },
+            { tab: 'people', label: '人物管理', Icon: Users },
+            { tab: 'reports', label: '一鍵報告', Icon: FileText },
             { tab: 'import', label: '批次匯入', Icon: UploadIcon },
           ] as const).map(({ tab, label, Icon }) => (
             <button
@@ -514,14 +524,14 @@ function App() {
           <>
             {/* Left Panel: Dashboard / Timeline */}
             <div
-              className={`flex-col min-h-0 border-r ${['dashboard', 'timeline'].includes(activeTab) ? 'flex' : 'hidden lg:flex'} lg:w-[60%] h-full overflow-hidden`}
+              className={`flex-col min-h-0 border-r ${['dashboard', 'timeline', 'people', 'reports'].includes(activeTab) ? 'flex' : 'hidden lg:flex'} lg:w-[60%] h-full overflow-hidden`}
               style={{ borderColor: 'var(--color-m-border)', backgroundColor: 'var(--color-m-base)' }}
             >
               <Suspense fallback={<div className="p-6 text-sm" style={{ color: 'var(--color-m-muted)' }}>載入中...</div>}>
-                {activeTab === 'timeline'
-                  ? <MemoryTimeline token={session?.access_token || null} />
-                  : <Dashboard token={session?.access_token || null} />
-                }
+                {activeTab === 'timeline' ? <MemoryTimeline token={session?.access_token || null} />
+                  : activeTab === 'people' ? <PeoplePage />
+                  : activeTab === 'reports' ? <ReportsPage />
+                  : <Dashboard token={session?.access_token || null} />}
               </Suspense>
             </div>
 
@@ -562,7 +572,7 @@ function App() {
                         }
                       >
                         {msg.role === 'ai' ? (
-                          <div className="prose max-w-none prose-p:leading-relaxed" style={{ color: 'var(--color-m-text)' }}>
+                          <div className="prose max-w-none prose-p:leading-relaxed prose-headings:text-[var(--color-m-text)] prose-strong:text-[var(--color-m-text)] prose-li:marker:text-[var(--color-m-muted)]" style={{ color: 'var(--color-m-text)' }}>
                             <ReactMarkdown
                               remarkPlugins={[remarkGfm]}
                               components={{

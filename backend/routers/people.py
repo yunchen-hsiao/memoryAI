@@ -71,3 +71,115 @@ def assign(request: AssignRequest, background_tasks: BackgroundTasks, current_us
         except (JobConflict, JobStoreUnavailable):
             job_id = None
     return {"success": True, **result, "entity_profile_job_id": job_id}
+
+
+# ── People management ────────────────────────────────────────────────────────
+
+from services import people_admin  # noqa: E402
+from services.people_admin import PeopleError  # noqa: E402
+
+
+class NameRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=30)
+
+
+class MergeRequest(BaseModel):
+    source: str = Field(..., min_length=1, max_length=30)
+    target: str = Field(..., min_length=1, max_length=30)
+
+
+class AliasRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=30)
+    aliases: list[str] = Field(default_factory=list, max_length=20)
+
+
+class ProfileRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=30)
+    relationship: str | None = Field(default=None, max_length=300)
+    description: str | None = Field(default=None, max_length=3000)
+    locked: bool | None = None
+
+
+def _queue_profiles(user_id: str, names: list[str]) -> str | None:
+    try:
+        return enqueue_background_job(supabase, user_id, "entity_profile", {"mentioned_names": names})
+    except (JobConflict, JobStoreUnavailable):
+        return None
+
+
+def _people_call(action):
+    try:
+        return action()
+    except PeopleError as error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+    except HTTPException:
+        raise
+    except Exception as error:  # noqa: BLE001
+        raise_internal_error("人物資料更新失敗", error)
+
+
+@router.get("")
+def list_people(current_user=Depends(get_current_user)):
+    user_id = str(current_user.id)
+
+    def run():
+        index = memory_index.get_memory_index(supabase, user_id)
+        overview = people_admin.people_overview(
+            index, people_admin.load_entities(supabase, user_id), people_admin.load_exclusions(supabase, user_id))
+        return {"success": True, **overview}
+    return _people_call(run)
+
+
+@router.post("")
+def add_person(request: NameRequest, current_user=Depends(get_current_user)):
+    user_id = str(current_user.id)
+
+    def run():
+        people_admin.add_person(supabase, user_id, request.name)
+        return {"success": True, "job_id": _queue_profiles(user_id, [request.name.strip()])}
+    return _people_call(run)
+
+
+@router.post("/merge")
+def merge_people(request: MergeRequest, background_tasks: BackgroundTasks, current_user=Depends(get_current_user)):
+    """Rename (target is new) or merge (target already exists) two names."""
+    user_id = str(current_user.id)
+
+    def run():
+        result = people_admin.merge_people(supabase, user_id, request.source, request.target, background_tasks)
+        return {"success": True, **result, "job_id": _queue_profiles(user_id, [request.target.strip()])}
+    return _people_call(run)
+
+
+@router.post("/exclude")
+def exclude(request: NameRequest, current_user=Depends(get_current_user)):
+    """Mark a keyword as not a person (place, project, …)."""
+    _people_call(lambda: people_admin.mark_not_person(supabase, str(current_user.id), request.name))
+    return {"success": True}
+
+
+@router.post("/include")
+def include(request: NameRequest, current_user=Depends(get_current_user)):
+    _people_call(lambda: people_admin.unexclude(supabase, str(current_user.id), request.name))
+    return {"success": True}
+
+
+@router.put("/aliases")
+def set_aliases(request: AliasRequest, current_user=Depends(get_current_user)):
+    return _people_call(lambda: {"success": True, "aliases": people_admin.set_aliases(
+        supabase, str(current_user.id), request.name, request.aliases)})
+
+
+@router.put("/profile")
+def update_profile(request: ProfileRequest, current_user=Depends(get_current_user)):
+    _people_call(lambda: people_admin.update_profile(
+        supabase, str(current_user.id), request.name, request.relationship, request.description, request.locked))
+    return {"success": True}
+
+
+@router.post("/rebuild-profile")
+def rebuild_profile(request: NameRequest, current_user=Depends(get_current_user)):
+    job_id = _queue_profiles(str(current_user.id), [request.name.strip()])
+    if not job_id:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="已有人物編譯任務在執行，請稍後再試")
+    return {"success": True, "job_id": job_id}
