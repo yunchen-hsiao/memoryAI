@@ -154,9 +154,9 @@ USER_ID = "00000000-0000-0000-0000-000000000001"
 def fake_db(monkeypatch):
     db = FakeSupabase()
     import app_core
-    from routers import chat, dashboard, graph, imports, memories, people, system
+    from routers import chat, dashboard, graph, imports, memories, people, reports, system
 
-    for module in (app_core, chat, dashboard, graph, imports, memories, people, system):
+    for module in (app_core, chat, dashboard, graph, imports, memories, people, reports, system):
         monkeypatch.setattr(module, "supabase", db, raising=False)
     from services import memory_index
 

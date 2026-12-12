@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
-import { apiFetch } from '../lib/api';
+import { apiFetch, freshAuthHeader } from '../lib/api';
 import type { ChatSource } from '../lib/chatTypes';
 
 interface FullMemory {
@@ -28,9 +28,10 @@ export default function SourceViewer({ apiBase, token, source, onClose }: Props)
 
   useEffect(() => {
     let cancelled = false;
-    apiFetch<{ memory: FullMemory }>(`${apiBase}/api/memories/${source.memory_id}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    })
+    freshAuthHeader()
+      .then(headers => apiFetch<{ memory: FullMemory }>(`${apiBase}/api/memories/${source.memory_id}`, {
+        headers: Object.keys(headers).length ? headers : (token ? { Authorization: `Bearer ${token}` } : {}),
+      }))
       .then(data => { if (!cancelled) setMemory(data.memory); })
       .catch(() => { if (!cancelled) setError('無法載入原文，以下顯示摘錄。'); });
     return () => { cancelled = true; };
