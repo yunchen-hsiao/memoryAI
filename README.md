@@ -3,23 +3,28 @@
 這是一個結合了 **RAG (檢索增強生成)**、**Graph RAG (圖譜檢索)** 與 **情感分析** 的全端 AI 專屬助理應用。
 有別於市面上聊完就忘的 AI 聊天機器人，MemoryAI 能夠將你的對話、日記與情感波動「固化」為長期記憶，並透過向量資料庫與圖資料庫隨時回想。它不僅是你的傾聽者，更是最了解你的人際關係與歷史軌跡的「高階專屬幕僚」。
 
-👉 **[查看開發與更新日誌 (Changelog)](CHANGELOG.md)**
+👉 **[查看開發與更新日誌 (Changelog)](CHANGELOG.md)**｜**[Neo4j 重建說明](docs/NEO4J_REBUILD.md)**
 
 ---
 
 ## 核心功能介紹
 
-### 1. 亦師亦友的 AI 幕僚 (Graph RAG 檢索)
+### 1. 亦師亦友的 AI 幕僚（NotebookLM 式「以來源為準」聊天）
 
-搭載 Cohere (Command-R) 與 Google Gemini 雙引擎。每次對話前，系統會先解析你提到的人物，並採用 **圖優先檢索**：
+搭載 Cohere (Command-R) 與 Google Gemini 雙引擎。回答過去發生的事時，只能根據你的記憶，而且每一句都要標註來源：
 
-1. 命中核心人物時，先用 Neo4j 圖譜鎖定「與這個人真正相關」的記憶範圍，避免不同人物的相似情境互相混淆。
-2. 沒有命中人物（或圖查詢失敗）時，自動 fallback 回 pgvector 全域語意搜尋。
-3. 額外附上該人物的角色檔案與「圖譜共現關鍵字」，讓 AI 知道這個人通常和什麼事情一起出現。
+1. **每句都有出處**：回答中的 `[S1]`、`[S2]` 可以點開，直接看到那天的原文、摘要與日期。AI 引用了不存在的編號時，系統會自動刪掉。
+2. **選擇來源範圍**：在輸入框上方的「來源範圍」可以只選某幾個人物、某段日期。設定範圍後，範圍內的**所有**事件會依時間排好交給 AI，不只是最相似的幾則，適合問「我和小明這半年怎麼了」。
+3. **自動判斷時間**：問題裡有「上個月」「8月」「去年三月」「過去兩週」時，會自動套用日期範圍。
+4. **追問不失憶**：「那他後來呢？」這種追問會沿用上一句提到的人物與主題去檢索。
+5. **圖譜 + 向量混合檢索**：提到人物時先找這個人的事件（Neo4j，或 Neo4j 不可用時改用 Supabase 計算），再合併語意相似的事件，並過濾掉「其實是別人的事件」。
+6. **延伸問題**：每次回答後提供 3 個可以繼續問、而且記憶裡有答案的問題。
 
 ### 2. 記憶歸檔系統
 
-RAG 系統的最強殺手鐧。當你跟 AI 聊完天、抱怨完之後，只需點擊「歸檔對話」，AI 就會自動將落落長的對話切分為多個「獨立事件」，自動提取摘要、下標籤、給予情緒分數，並在你確認後永久存入向量資料庫，同時同步一份結構化關聯到圖資料庫。
+RAG 系統的最強殺手鐧。當你跟 AI 聊完天、抱怨完之後，只需點擊「歸檔對話」，AI 就會自動將落落長的對話切分為多個「獨立事件」，自動提取摘要、下標籤、給予情緒分數，並在你確認後永久存入向量資料庫，同時同步一份結構化關聯到圖資料庫。AI 提議的「前情提要」更新也會顯示在預覽裡，**只有按下確定歸檔後才會儲存**，舊版本會保留在歷史紀錄中。
+
+每個事件的「原文片段」一定是你真正寫過的文字：AI 沒有逐字引用時，系統會自動對回最接近的原始段落。
 
 批次匯入同一天的日記時，系統會保存來源快照與內容雜湊：完全相同的內容會跳過；如果同一天是在原內容後追加新段落，系統只分析新增尾端，避免重複建立舊事件。
 
@@ -65,10 +70,11 @@ RAG 系統的最強殺手鐧。當你跟 AI 聊完天、抱怨完之後，只需
 
 完整的 CRUD 介面，讓你隨時搜尋、回顧、手動新增或編輯過去的記憶碎片。所有的記憶都會被轉化為高維度向量，成為 AI 思考的養分。
 
-### 9. 端到端隱私加密防護
+### 9. 伺服器端應用層加密
 
-內建應用層對稱式加密，所有使用者的對話與事件摘要在寫入資料庫前都會轉換成亂碼，**即使是資料庫管理員也無法窺探其他使用者的隱私**，並提供專屬的「管理員豁免權」方便擁有者自行管理。
-圖資料庫同樣遵守這條原則：**Neo4j 只存結構化欄位**（人物名稱、日期、情緒分數、重要度、memory_id），不存 topic / summary / 日記原文，需要內容時一律回 Supabase 解密取得。
+日記原文、摘要、關鍵字、前情提要、人物側寫與匯入快照，在寫入資料庫前都會用 Fernet 加密，直接看資料庫只會看到亂碼。
+解密金鑰只在後端伺服器上，所以這**不是端到端加密**：能存取後端的人仍可解密，聊天時內容也會送到 Cohere / Gemini 處理。
+人名（`entities.name`、Neo4j 的 Keyword）以明文保存，因為人物比對需要它。支援金鑰輪替（`ENCRYPTION_KEYS_PREVIOUS` + `scripts/rotate_encryption.py`）。
 
 ---
 
@@ -97,95 +103,90 @@ RAG 系統的最強殺手鐧。當你跟 AI 聊完天、抱怨完之後，只需
   - 利用 `pgvector` 擴充套件，進行餘弦相似度 (Cosine Similarity) 語意搜尋。
   - 儲存關聯式資料（事件、日期、情緒分數）與加密後的非結構化文字。
 - **Neo4j AuraDB** — 關係索引層
-  - Schema：`(:User)-[:EXPERIENCED]->(:Event)-[:OCCURRED_ON]->(:Date)`、`(:Event)-[:MENTIONS]->(:Keyword)`。
-  - 只作為「誰跟什麼事有關」的索引，不存任何內容明文。
-  - 連線失效（AuraDB 路由表過期、SessionExpired）時會自動重建 driver 並重試。
+  - Schema (v2)：`(:User)-[:EXPERIENCED]->(:Event {date, emotion_score, importance_weight})-[:MENTIONS]->(:Keyword)`；已確認的人物另有 `:Person` 標籤。
+  - 只作為「誰跟什麼事有關」的索引，不存任何日記內容；隨時可用 `scripts/rebuild_graph.py` 從 Supabase 重建。
+  - **選用**：沒設定或連不上時，所有人物相關功能自動改用 Supabase 計算（回應中的 `graph_source` 會標示來源）。
 
 ---
 
 ## 如何運行
 
-### 1. 環境變數設定
+### 1. 環境變數
 
-請在 `backend` 資料夾下建立 `.env` 檔案，填入以下金鑰：
-
-```env
-# backend-only secrets
-APP_ENV=development
-GEMINI_API_KEY=your_gemini_api_key
-COHERE_API_KEY=your_cohere_api_key
-SUPABASE_URL=your_supabase_url
-SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key
-ENCRYPTION_KEY=your_fernet_encryption_key   # 必須保留；更換會使既有加密資料無法解密
-
-# Neo4j AuraDB（圖資料庫功能；未設定時圖相關 API 會自動停用，不影響其他功能）
-NEO4J_URI=neo4j+s://xxxxxxxx.databases.neo4j.io
-NEO4J_USERNAME=neo4j
-NEO4J_PASSWORD=your_neo4j_password
-
-# 部署用（本機開發可省略）
-ALLOWED_ORIGINS=https://your-frontend.vercel.app
+```powershell
+copy backend\.env.example backend\.env      # 填入金鑰
+copy frontend\.env.example frontend\.env
 ```
 
-> `SUPABASE_SERVICE_ROLE_KEY` 只能放在 backend 的 secret/environment variables，絕對不可放入前端或任何 `VITE_*` 變數。既有本機環境若仍使用 `SUPABASE_KEY`，目前保留相容讀取；`APP_ENV=staging` 或 `APP_ENV=production` 時則必須改用 `SUPABASE_SERVICE_ROLE_KEY`。前端另使用 `VITE_SUPABASE_URL` 與 `VITE_SUPABASE_ANON_KEY`，anon key 可公開但安全性必須依賴 Supabase RLS。
->
-> `ENCRYPTION_KEY` 不可任意重新產生。若遺失或更換，既有加密記憶可能無法解密；請將它保存於雲端 secret manager，並建立備份與 key rotation 流程。新寫入資料一律加密，舊有明文資料目前僅保留讀取相容性，後續需另行執行加密 migration。
+重點：
+- `ENCRYPTION_KEY` 必須沿用原本那把，換掉會讓既有加密資料無法解密。
+- `SELF_REFERENCE_NAMES` 填你自己的名字／暱稱（逗號分隔），它們不會被當成「其他人物」。這取代了原本寫死在程式碼裡的名字。
+- `NEO4J_*` 可以留空：人物關係圖會直接用 Supabase 計算。要恢復 Neo4j 請看 [docs/NEO4J_REBUILD.md](docs/NEO4J_REBUILD.md)。
+- `SUPABASE_SERVICE_ROLE_KEY` 只能放在 backend，不可放進任何 `VITE_*` 變數。
 
+### 2. 資料庫 migration（Supabase SQL Editor，依序執行一次）
 
-### 2. 啟動後端 (Backend)
+`backend/database/migrations/` 下的：`20260804_add_memory_imports.sql`、`20260804_add_entities_updated_at.sql`、`20260804_add_chat_response_feedback.sql`、`20260831_phase3_data_consistency.sql`、`20260831_phase4_operations.sql`、**`20261212_context_history_dedupe.sql`（本次新增）**。
+沒執行最新這個 migration 也能運作，只是不會保留前情提要歷史、也少了資料庫層級的重複匯入保護。
 
-```bash
-cd backend
-# 啟動虛擬環境
-.\venv\Scripts\activate
-# 安裝依賴 (初次運行)
-pip install -r requirements.txt
-# 啟動 FastAPI 伺服器
-uvicorn main:app --reload --port 8000
+### 3. 一鍵啟動（Windows）
+
+```powershell
+.\start-dev.ps1
 ```
 
-### 3. 啟動前端 (Frontend)
+會開三個視窗：後端 API（:8000）、背景任務 worker、前端（:5173）。第一次執行會自動建立 venv 並安裝套件。
+手動啟動的話：
 
-```bash
-cd frontend
-# 安裝依賴 (初次運行)
-npm install
-# 啟動 Vite 開發伺服器
-npm run dev
+```powershell
+cd backend; .\venv\Scripts\activate; pip install -r requirements-dev.txt
+uvicorn main:app --reload --port 8000          # 視窗 1
+python scripts\dev_worker.py                    # 視窗 2：沒有它，「編譯核心人物網」只會排隊不會執行
+cd frontend; npm install; npm run dev            # 視窗 3
 ```
 
-### 4. 維運腳本 (backend/scripts)
+### 4. 測試
+
+```powershell
+cd backend; python -m pytest -q
+cd frontend; npm run lint; npm run build
+```
+
+GitHub Actions（`.github/workflows/ci.yml`）會在每次 push 時自動跑這些檢查。
+
+### 5. 維運腳本 (backend/scripts)
 
 | 腳本 | 用途 |
 | --- | --- |
-| `import_history_v2.py` | 從日記文字檔批次匯入歷史記憶（含 AI 事件切割、前情提要串接、429 自動退避） |
-| `build_graph.py` | 把 Supabase 既有記憶補建／重建到 Neo4j 圖譜 |
-| `build_entities.py` | 掃描記憶，重新萃取核心人物實體檔案 |
-| `migration` SQL | 既有 Supabase 部署需依序執行 `backend/database/migrations/` 下的 migration：`20260804_add_memory_imports.sql`、`20260804_add_entities_updated_at.sql`、`20260804_add_chat_response_feedback.sql`、`20260831_phase3_data_consistency.sql`、`20260831_phase4_operations.sql`。Phase 3 的 migration 不可使用舊版 HNSW SQL；目前 `vector(3072)` 只建立 user-scoped filter index。 |
-| `migrate_graph_strip_content.py` | 一次性遷移：清掉圖資料庫早期版本殘留的內容明文欄位 |
-| `reembed_memories.py` | 換 embedding 模型／維度後，重算全部記憶向量 |
-| `model_search.py` | 列出目前 API Key 可用的模型清單 |
-
----
+| `dev_worker.py` | 本機開發用：每 5 秒處理一次 Neo4j 同步與背景任務 |
+| `rebuild_graph.py` | 從 Supabase 重建 Neo4j（`--check` 測連線、`--all` 全部使用者、`--wipe` 先清空） |
+| `build_entities.py <user_id>` | 重新編譯所有核心人物檔案 |
+| `import_history_v2.py <user_id> <日記檔>` | 批次匯入日記文字檔（與網頁匯入共用同一套流程） |
+| `reembed_memories.py` | 換 embedding 模型或格式後重算所有向量（本次修改了向量文字格式，建議跑一次） |
+| `rotate_encryption.py` | 把舊的明文前情提要／人物側寫加密；換金鑰後重新加密全部資料 |
+| `process_graph_outbox.py` / `process_background_jobs.py` | 正式環境用排程器各自執行 |
+| `build_graph.py` / `reconcile_graph.py` | 舊名稱，現在等同 `rebuild_graph.py` |
+| `model_search.py` | 列出目前 API Key 可用的模型 |
 
 ## 系統架構亮點
 
 1. **Human-in-the-Loop (人機協作)**：記憶歸檔時，AI 只做草稿，最終由人類確認修改後再寫入資料庫，確保資料污染率降到最低。
 2. **自動錯誤重試 (Retry Mechanism)**：針對免費版 API 常見的 429 (Rate Limit) 或 503 暫時不可用錯誤，後端已實作自動退避與重試機制；Neo4j 連線中斷也會自動重建連線重試，確保系統高可用性。
 3. **RWD 響應式設計**：完美支援手機與電腦瀏覽，無論是通勤時快速歸檔對話，或是坐在電腦前查看深度儀表板，都能獲得最佳體驗。
-4. **絕對的隱私防護**：結合 Supabase Auth JWT 身分驗證與 Python 後端應用層加密，確保使用者資料只為自己所用；圖資料庫刻意只存結構化關聯，把明文風險集中在單一個加密資料源。
-5. **結構化防幻覺與精確擷取 (Verbatim Snippet)**：在處理萬字級超長日記時，透過導入 `involved_people` 強制人物隔離，並要求 AI 原文裁切 `exact_quote` 取代總結，徹底根除 RAG 場景中常見的「實體混淆幻覺」。
+4. **隱私防護**：結合 Supabase Auth JWT 身分驗證與後端應用層加密；圖資料庫刻意只存結構化關聯，日記內容只存在加密的 Supabase 欄位中。
+5. **結構化防幻覺與精確擷取 (Verbatim Snippet)**：處理超長日記時，透過 `involved_people` 強制人物隔離，並要求 AI 原文裁切 `exact_quote`；後端會驗證引文確實存在於原文，不在就改存最接近的真實段落，降低 RAG 常見的「實體混淆幻覺」。
 6. **雙資料庫分工 (Vector + Graph)**：向量庫負責「語意上像不像」，圖資料庫負責「事實上有沒有關聯」。人物明確時走圖譜精準命中，語意模糊時走向量廣泛召回，兩者互補。
-7. **降級不中斷 (Graceful Degradation)**：Neo4j 模組載入失敗或環境變數缺失時，只有圖相關 API 會回報不可用，聊天、歸檔、時光機等核心流程完全不受影響。
+7. **降級不中斷 (Graceful Degradation)**：Neo4j 沒設定、被刪除或連線失敗時，人物圖、人物分析與聊天的人物檢索會自動改用 Supabase 計算，畫面不會空白。
 
 ---
 
 ## 已知限制與待辦
 
-- **`GET /api/memories` 尚未分頁**：目前一次回傳該使用者全部記憶。已排除 3072 維 embedding 欄位（payload 從約 35MB 降到約 1MB），但筆數會隨時間線性成長，在 Render 免費層 512MB 記憶體下長期仍有 OOM (exit 137) 風險。下一步規劃改為 `?limit=&offset=` 分頁 + 前端無限捲動。
-- **人物判定仍依賴關鍵字長度啟發式**（2~6 字），少數地名或專案名可能被誤判為人物。
-- **手動記憶 CRUD 與圖譜同步仍非即時**：透過記憶時光機手動新增、編輯或刪除記憶後，人物對比／人物關係圖可能暫時與 Supabase 不一致；新增或編輯後可執行 `python scripts/build_graph.py <user_id>` 補同步，刪除資料則需另外清理或重建對應 Neo4j 圖譜。
-- **月度故事回顧**功能已實作但暫時隱藏，等 API 額度策略確定後再開放。
+- **人物判定**仍依賴 AI 判斷加上「出現至少 2 次」的門檻，少數地名或專案名可能被誤判為人物；目前還沒有手動修正人物的介面。
+- **向量檢索**：`vector(3072)` 超過 pgvector ANN 索引的 2000 維上限，目前是 user-scoped 全量比對。單一使用者記憶達數萬筆時需要改用 `halfvec` 或較低維度的 embedding。
+- **人名是明文**（`entities.name`、Neo4j）。若要連人名一起保護，需要改成 HMAC 盲索引。
+- **月度故事回顧**已實作但隱藏（`Dashboard.tsx` 的 `SHOW_MONTHLY_REVIEW`），等 AI 額度策略確定後再開放。
+- 尚未有每位使用者的每日 AI 呼叫上限（rate limit）。
 
 ## API 錯誤與輸入驗證
 

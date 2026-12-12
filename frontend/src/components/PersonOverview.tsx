@@ -221,8 +221,8 @@ export default function PersonOverview({ token }: { token: string | null }) {
                   );
                 }}
               />
-              <Scatter data={scatterData} shape={(props: any) => {
-                const { cx, cy, payload } = props;
+              <Scatter data={scatterData} shape={(props: unknown) => {
+                const { cx, cy, payload } = props as { cx: number; cy: number; payload: ScatterPerson };
                 const color = emotionColor(payload.avg_score, scoreRange.min, scoreRange.max);
                 return (
                   <g>

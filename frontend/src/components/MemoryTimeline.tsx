@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Search, Edit2, Trash2, Calendar, Hash, Plus, FileText } from 'lucide-react';
 import { TimelineIcon } from './Icons';
 import { apiFetch } from '../lib/api';
@@ -27,6 +27,20 @@ interface MemoryTimelineProps {
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
+async function fetchMemoryPage(token: string | null, cursor: string | null) {
+  const query = cursor ? `?limit=30&cursor=${encodeURIComponent(cursor)}` : '?limit=30';
+  const data = await apiFetch<MemoryPageResponse>(`${API_BASE}/api/memories${query}`, {
+    headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+  });
+  const memories = [...(data.memories || [])].sort((a: Memory, b: Memory) => {
+    const dateA = a.diary_date || '';
+    const dateB = b.diary_date || '';
+    if (dateA !== dateB) return dateB.localeCompare(dateA);
+    return (b.diary_time || '').localeCompare(a.diary_time || '');
+  });
+  return { memories, next_cursor: data.next_cursor || null, has_more: Boolean(data.has_more) };
+}
+
 export default function MemoryTimeline({ token }: MemoryTimelineProps) {
   const [memories, setMemories] = useState<Memory[]>([]);
   const [loading, setLoading] = useState(true);
@@ -39,42 +53,37 @@ export default function MemoryTimeline({ token }: MemoryTimelineProps) {
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editingMemory, setEditingMemory] = useState<Partial<Memory>>({});
 
-  const fetchMemories = async (cursor: string | null = null, append = false) => {
+  const fetchMemories = useCallback(async (cursor: string | null = null, append = false) => {
     try {
-      if (append) {
-        setLoadingMore(true);
-      } else {
-        setLoading(true);
-      }
-      const query = cursor ? `?limit=30&cursor=${encodeURIComponent(cursor)}` : '?limit=30';
-      const data = await apiFetch<MemoryPageResponse>(`${API_BASE}/api/memories${query}`, {
-        headers: token ? { 'Authorization': `Bearer ${token}` } : {}
-      });
-      const sorted = [...(data.memories || [])].sort((a: Memory, b: Memory) => {
-        const dateA = a.diary_date || '';
-        const dateB = b.diary_date || '';
-        if (dateA !== dateB) return dateB.localeCompare(dateA);
-        const timeA = a.diary_time || '';
-        const timeB = b.diary_time || '';
-        return timeB.localeCompare(timeA);
-      });
-      setMemories(previous => append ? [...previous, ...sorted] : sorted);
-      setNextCursor(data.next_cursor || null);
-      setHasMore(Boolean(data.has_more));
+      const data = await fetchMemoryPage(token, cursor);
+      setMemories(previous => append ? [...previous, ...data.memories] : data.memories);
+      setNextCursor(data.next_cursor);
+      setHasMore(data.has_more);
     } catch (err) {
       console.error(err);
     } finally {
       setLoading(false);
       setLoadingMore(false);
     }
-  };
+  }, [token]);
 
   useEffect(() => {
-    fetchMemories();
+    let cancelled = false;
+    fetchMemoryPage(token, null)
+      .then(page => {
+        if (cancelled) return;
+        setMemories(page.memories);
+        setNextCursor(page.next_cursor);
+        setHasMore(page.has_more);
+      })
+      .catch(err => console.error(err))
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
   }, [token]);
 
   const handleLoadMore = () => {
     if (!loadingMore && hasMore && nextCursor) {
+      setLoadingMore(true);
       fetchMemories(nextCursor, true);
     }
   };

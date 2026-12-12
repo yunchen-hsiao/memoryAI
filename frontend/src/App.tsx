@@ -1,15 +1,22 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react'
+import type { Session } from '@supabase/supabase-js'
 import './index.css'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import Dashboard from './components/Dashboard'
-import MemoryTimeline from './components/MemoryTimeline'
 import { Trash2, Menu, X, AlertCircle } from 'lucide-react'
 import { BrainIcon, DashboardIcon, TimelineIcon, UploadIcon, ShieldIcon, LogoutIcon, MoonIcon, SunIcon } from './components/Icons'
 import AuthScreen from './components/AuthScreen'
-import BatchImport from './components/BatchImport'
 import { supabase } from './supabase'
 import { apiFetch } from './lib/api'
+import ChatScopeBar from './components/ChatScopeBar'
+
+// Charts and the force graph are large; load each tab's code only when it is opened.
+const Dashboard = lazy(() => import('./components/Dashboard'))
+const MemoryTimeline = lazy(() => import('./components/MemoryTimeline'))
+const BatchImport = lazy(() => import('./components/BatchImport'))
+import SourceViewer from './components/SourceViewer'
+import type { ChatScope, ChatSource, RetrievalInfo } from './lib/chatTypes'
+import { EMPTY_SCOPE, browserTimezone, isScopeActive, linkCitations } from './lib/chatTypes'
 
 interface SummarizedEvent {
   summary: string;
@@ -21,25 +28,37 @@ interface SummarizedEvent {
   diary_time: string;
   timezone?: string;
   exact_quote?: string;
-}
-
-interface ChatSource {
-  citation: string;
-  memory_id: string;
-  date: string | null;
-  diary_time: string | null;
-  topic: string;
-  summary: string;
-  excerpt: string;
+  quote_verified?: boolean;
 }
 
 interface ChatResponse {
   reply?: string;
   sources?: ChatSource[];
+  suggested_questions?: string[];
+  retrieval?: RetrievalInfo;
 }
 
 interface SummarizeResponse {
   events?: SummarizedEvent[];
+  context_update?: string | null;
+}
+
+const STARTER_PROMPTS = [
+  '這個月發生了哪些重要的事？',
+  '幫我整理最近一次情緒低落前後發生的事',
+  '上個月我和誰互動最多？',
+];
+
+const CHAT_STORAGE_KEY = 'memoryai.chat.v1';
+
+function loadStoredMessages(): ChatMessage[] {
+  try {
+    const raw = sessionStorage.getItem(CHAT_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
 }
 
 type ResponseMode = 'companion' | 'analysis' | 'strategy' | 'memory';
@@ -69,6 +88,8 @@ interface ChatMessage {
   content: string;
   sources?: ChatSource[];
   feedback?: ChatFeedbackType;
+  suggestions?: string[];
+  retrieval?: RetrievalInfo;
 }
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
@@ -76,7 +97,10 @@ const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 function App() {
   const [activeTab, setActiveTab] = useState<'chat' | 'dashboard' | 'timeline' | 'import'>('dashboard')
   const [healthStatus, setHealthStatus] = useState<string>('Checking backend...')
-  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [messages, setMessages] = useState<ChatMessage[]>(loadStoredMessages)
+  const [chatScope, setChatScope] = useState<ChatScope>(EMPTY_SCOPE)
+  const [openSource, setOpenSource] = useState<ChatSource | null>(null)
+  const [pendingContextUpdate, setPendingContextUpdate] = useState<string | null>(null)
   const [responseMode, setResponseMode] = useState<ResponseMode>('analysis')
   const [input, setInput] = useState('')
   const [isLoading, setIsLoading] = useState(false)
@@ -84,7 +108,7 @@ function App() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
   const [showPrivacyModal, setShowPrivacyModal] = useState(false)
   const [summarizedEvents, setSummarizedEvents] = useState<SummarizedEvent[] | null>(null)
-  const [session, setSession] = useState<any>(null)
+  const [session, setSession] = useState<Session | null>(null)
   const [isAuthLoading, setIsAuthLoading] = useState(true)
   const [isDark, setIsDark] = useState(() => {
     const stored = localStorage.getItem('theme');
@@ -135,11 +159,27 @@ function App() {
     return () => subscription.unsubscribe()
   }, [])
 
-  const handleSend = async () => {
-    if (!input.trim() || isLoading) return;
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(messages.slice(-60)))
+    } catch {
+      /* storage full or disabled: chat still works in memory */
+    }
+  }, [messages])
 
-    const userMsg: ChatMessage = { role: 'user', content: input }
-    const currentHistory = [...messages]
+  const authHeaders = useCallback((): Record<string, string> => (
+    session ? { 'Authorization': `Bearer ${session.access_token}` } : {}
+  ), [session])
+
+  const sendMessage = async (text: string) => {
+    const content = text.trim()
+    if (!content || isLoading) return;
+
+    const userMsg: ChatMessage = { role: 'user', content }
+    // Only role/content go back to the server; sources and UI flags stay local.
+    const history = messages
+      .filter(m => m.role !== 'error')
+      .map(m => ({ role: m.role, content: m.content }))
 
     setMessages(prev => [...prev, userMsg])
     setInput('')
@@ -148,27 +188,34 @@ function App() {
     try {
       const data = await apiFetch<ChatResponse>(`${API_BASE}/api/chat`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(session ? { 'Authorization': `Bearer ${session.access_token}` } : {})
-        },
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({
-          message: input,
-          history: currentHistory,
-          response_mode: responseMode
+          message: content,
+          history,
+          response_mode: responseMode,
+          timezone: browserTimezone(),
+          scope: isScopeActive(chatScope) ? chatScope : undefined,
         })
       })
-      const sources = Array.isArray(data.sources) ? data.sources : undefined
       setMessages(prev => [...prev, {
         role: 'ai',
         content: data.reply || '無法取得回應',
-        sources
+        sources: Array.isArray(data.sources) ? data.sources : undefined,
+        suggestions: Array.isArray(data.suggested_questions) ? data.suggested_questions : undefined,
+        retrieval: data.retrieval,
       }])
     } catch {
       setMessages(prev => [...prev, { role: 'error', content: '無法取得回應，請稍後再試。' }])
     } finally {
       setIsLoading(false)
     }
+  }
+
+  const handleSend = () => sendMessage(input)
+
+  const clearChat = () => {
+    if (messages.length > 0 && !window.confirm('要清除目前的對話嗎？（已歸檔的記憶不受影響）')) return;
+    setMessages([])
   }
 
   const handleFeedback = async (messageIndex: number, feedbackType: ChatFeedbackType) => {
@@ -179,10 +226,7 @@ function App() {
     try {
       await apiFetch<{ success: true }>(`${API_BASE}/api/chat/feedback`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(session ? { 'Authorization': `Bearer ${session.access_token}` } : {})
-        },
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({
           feedback_type: feedbackType,
           response_mode: responseMode
@@ -205,14 +249,15 @@ function App() {
     try {
       const data = await apiFetch<SummarizeResponse>(`${API_BASE}/api/chat/summarize`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(session ? { 'Authorization': `Bearer ${session.access_token}` } : {})
-        },
-        body: JSON.stringify({ history: messages })
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({
+          history: messages.filter(m => m.role !== 'error').map(m => ({ role: m.role, content: m.content })),
+          timezone: browserTimezone(),
+        })
       });
-      if (data.events) {
+      if (data.events && data.events.length > 0) {
         setSummarizedEvents(data.events);
+        setPendingContextUpdate(data.context_update || null);
       } else {
         alert('摘要失敗：AI 沒有產生可歸檔的事件。');
       }
@@ -239,20 +284,17 @@ function App() {
       try {
         await apiFetch<{ success: true }>(`${API_BASE}/api/memories`, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(session ? { 'Authorization': `Bearer ${session.access_token}` } : {})
-          },
+          headers: { 'Content-Type': 'application/json', ...authHeaders() },
           body: JSON.stringify({
             diary_date: event.diary_date,
-            diary_time: event.diary_time,
+            diary_time: event.diary_time || null,
             topic: event.topic,
             summary: event.summary,
             emotion_score: event.emotion_score,
             importance_weight: event.importance_weight,
             keywords: event.keywords,
             content: event.exact_quote || fullChatText,
-            timezone: event.timezone
+            timezone: event.timezone || null
           })
         });
         successCount += 1;
@@ -268,9 +310,29 @@ function App() {
       return;
     }
 
+    // 「前情提要」只在使用者確認並成功歸檔後才更新。
+    if (pendingContextUpdate) {
+      try {
+        await apiFetch<{ success: true }>(`${API_BASE}/api/context/apply`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders() },
+          body: JSON.stringify({ context_update: pendingContextUpdate })
+        });
+      } catch {
+        alert('記憶已歸檔，但前情提要更新失敗；下次歸檔時會再整合。');
+      }
+    }
+
     alert('✅ 對話已成功歸檔至大腦中！');
     setSummarizedEvents(null);
+    setPendingContextUpdate(null);
     setMessages([]);
+  };
+
+  const updateEvent = (index: number, patch: Partial<SummarizedEvent>) => {
+    setSummarizedEvents(previous => previous
+      ? previous.map((event, i) => (i === index ? { ...event, ...patch } : event))
+      : previous);
   };
 
   const handleLogout = async () => {
@@ -306,7 +368,7 @@ function App() {
     navInactive: { color: 'var(--color-m-muted)' },
   }
 
-  const navBtnClass = (_tab?: string) =>
+  const navBtnClass = () =>
     `flex items-center gap-2 px-4 py-2 rounded-md text-sm font-medium transition-all`;
 
   return (
@@ -334,13 +396,13 @@ function App() {
 
           {/* Desktop Nav */}
           <nav className="hidden lg:flex items-center p-1 rounded-lg gap-1" style={{ backgroundColor: 'var(--color-m-panel)', border: '1px solid var(--color-m-border)' }}>
-            <button onClick={() => setActiveTab('dashboard')} className={navBtnClass('dashboard')} style={activeTab === 'dashboard' ? s.navActive : s.navInactive}>
+            <button onClick={() => setActiveTab('dashboard')} className={navBtnClass()} style={activeTab === 'dashboard' ? s.navActive : s.navInactive}>
               <DashboardIcon size={16} /> 大腦儀表板
             </button>
-            <button onClick={() => setActiveTab('timeline')} className={navBtnClass('timeline')} style={activeTab === 'timeline' ? s.navActive : s.navInactive}>
+            <button onClick={() => setActiveTab('timeline')} className={navBtnClass()} style={activeTab === 'timeline' ? s.navActive : s.navInactive}>
               <TimelineIcon size={16} /> 記憶時光機
             </button>
-            <button onClick={() => setActiveTab('import')} className={navBtnClass('import')} style={activeTab === 'import' ? s.navActive : s.navInactive}>
+            <button onClick={() => setActiveTab('import')} className={navBtnClass()} style={activeTab === 'import' ? s.navActive : s.navInactive}>
               <UploadIcon size={16} /> 批次匯入
             </button>
           </nav>
@@ -399,15 +461,15 @@ function App() {
       {/* ===== Mobile Menu ===== */}
       {isMobileMenuOpen && (
         <div className="lg:hidden absolute top-[57px] left-0 right-0 z-50 p-4 flex flex-col gap-1 shadow-2xl" style={{ ...s.header, top: '57px' }}>
-          {[
+          {([
             { tab: 'chat', label: '記憶對話', Icon: BrainIcon },
             { tab: 'dashboard', label: '大腦儀表板', Icon: DashboardIcon },
             { tab: 'timeline', label: '記憶時光機', Icon: TimelineIcon },
             { tab: 'import', label: '批次匯入', Icon: UploadIcon },
-          ].map(({ tab, label, Icon }) => (
+          ] as const).map(({ tab, label, Icon }) => (
             <button
               key={tab}
-              onClick={() => { setActiveTab(tab as any); setIsMobileMenuOpen(false); }}
+              onClick={() => { setActiveTab(tab); setIsMobileMenuOpen(false); }}
               className="flex items-center gap-3 px-4 py-3 rounded-xl text-base font-medium transition-all text-left"
               style={activeTab === tab ? s.navActive : s.navInactive}
             >
@@ -444,7 +506,9 @@ function App() {
       <div className="flex-1 flex min-h-0 overflow-hidden flex-col lg:flex-row">
         {activeTab === 'import' ? (
           <div className="flex-1 min-h-0 overflow-y-auto w-full h-full">
-            <BatchImport token={session?.access_token || null} />
+            <Suspense fallback={<div className="p-6 text-sm" style={{ color: 'var(--color-m-muted)' }}>載入中...</div>}>
+              <BatchImport token={session?.access_token || null} />
+            </Suspense>
           </div>
         ) : (
           <>
@@ -453,10 +517,12 @@ function App() {
               className={`flex-col min-h-0 border-r ${['dashboard', 'timeline'].includes(activeTab) ? 'flex' : 'hidden lg:flex'} lg:w-[60%] h-full overflow-hidden`}
               style={{ borderColor: 'var(--color-m-border)', backgroundColor: 'var(--color-m-base)' }}
             >
-              {activeTab === 'timeline'
-                ? <MemoryTimeline token={session?.access_token || null} />
-                : <Dashboard token={session?.access_token || null} />
-              }
+              <Suspense fallback={<div className="p-6 text-sm" style={{ color: 'var(--color-m-muted)' }}>載入中...</div>}>
+                {activeTab === 'timeline'
+                  ? <MemoryTimeline token={session?.access_token || null} />
+                  : <Dashboard token={session?.access_token || null} />
+                }
+              </Suspense>
             </div>
 
             {/* Right Panel: Chat */}
@@ -468,6 +534,15 @@ function App() {
                       <BrainIcon size={32} />
                     </div>
                     <p>準備好分享你的心情了嗎？</p>
+                    <div className="flex flex-wrap justify-center gap-2 max-w-md text-xs">
+                      {STARTER_PROMPTS.map(prompt => (
+                        <button key={prompt} onClick={() => sendMessage(prompt)}
+                          className="px-3 py-1.5 rounded-full hover:opacity-80 transition-opacity"
+                          style={{ backgroundColor: 'var(--color-m-panel)', border: '1px solid var(--color-m-border)', color: 'var(--color-m-text)' }}>
+                          {prompt}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
 
@@ -488,7 +563,26 @@ function App() {
                       >
                         {msg.role === 'ai' ? (
                           <div className="prose max-w-none prose-p:leading-relaxed" style={{ color: 'var(--color-m-text)' }}>
-                            <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
+                            <ReactMarkdown
+                              remarkPlugins={[remarkGfm]}
+                              components={{
+                                a: ({ href, children }) => {
+                                  const citation = href?.startsWith('#cite-') ? href.slice(6) : null;
+                                  const source = citation ? msg.sources?.find(item => item.citation === citation) : undefined;
+                                  if (source) {
+                                    return (
+                                      <button type="button" onClick={() => setOpenSource(source)}
+                                        title={`${source.date || ''} ${source.topic}`}
+                                        className="mx-0.5 px-1.5 rounded text-[0.75em] font-semibold align-super no-underline hover:opacity-80"
+                                        style={{ backgroundColor: 'var(--color-m-panel-alt)', color: 'var(--color-m-accent1)', border: '1px solid var(--color-m-border)' }}>
+                                        {citation}
+                                      </button>
+                                    );
+                                  }
+                                  return <a href={href} target="_blank" rel="noreferrer noopener">{children}</a>;
+                                },
+                              }}
+                            >{linkCitations(msg.content)}</ReactMarkdown>
                           </div>
                         ) : (
                           msg.content
@@ -507,8 +601,10 @@ function App() {
                             {msg.sources.map(source => (
                               <li
                                 key={`${source.citation}-${source.memory_id}`}
-                                className="rounded-lg p-2.5"
+                                className="rounded-lg p-2.5 cursor-pointer hover:opacity-90"
                                 style={{ backgroundColor: 'var(--color-m-panel)', borderLeft: '3px solid var(--color-m-accent1)' }}
+                                onClick={() => setOpenSource(source)}
+                                title="點擊查看完整原文"
                               >
                                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium">
                                   <span style={{ color: 'var(--color-m-accent1)' }}>[{source.citation}]</span>
@@ -522,6 +618,24 @@ function App() {
                             ))}
                           </ol>
                         </details>
+                      )}
+                      {msg.role === 'ai' && msg.retrieval?.scope?.label && (
+                        <p className="mt-1.5 text-[11px]" style={{ color: 'var(--color-m-muted)' }}>
+                          範圍：{msg.retrieval.scope.label}
+                          {msg.retrieval.scope.in_scope_count != null ? `（共 ${msg.retrieval.scope.in_scope_count} 則記憶）` : ''}
+                          {msg.retrieval.scope.truncated ? '，事件太多，只提供了較重要的部分' : ''}
+                        </p>
+                      )}
+                      {msg.role === 'ai' && i === messages.length - 1 && msg.suggestions && msg.suggestions.length > 0 && !isLoading && (
+                        <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
+                          {msg.suggestions.map(question => (
+                            <button key={question} onClick={() => sendMessage(question)}
+                              className="px-2.5 py-1 rounded-full text-left hover:opacity-80"
+                              style={{ backgroundColor: 'var(--color-m-panel)', border: '1px solid var(--color-m-accent2)', color: 'var(--color-m-text)' }}>
+                              {question}
+                            </button>
+                          ))}
+                        </div>
                       )}
                       {msg.role === 'ai' && (
                         <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]" style={{ color: 'var(--color-m-muted)' }}>
@@ -564,6 +678,13 @@ function App() {
               </main>
 
               <footer className="p-4 shrink-0" style={{ borderTop: '1px solid var(--color-m-border)', backgroundColor: 'var(--color-m-header)' }}>
+                <ChatScopeBar
+                  apiBase={API_BASE}
+                  token={session?.access_token || null}
+                  scope={chatScope}
+                  disabled={isLoading}
+                  onChange={setChatScope}
+                />
                 <div className="flex flex-wrap items-center gap-1.5 mb-2 text-xs" style={{ color: 'var(--color-m-muted)' }}>
                   <span className="mr-1">這次想要：</span>
                   {RESPONSE_MODE_OPTIONS.map(option => (
@@ -580,6 +701,12 @@ function App() {
                       {option.label}
                     </button>
                   ))}
+                  {messages.length > 0 && (
+                    <button onClick={clearChat} disabled={isLoading} className="ml-auto px-2.5 py-1 rounded-md disabled:opacity-50"
+                      style={{ backgroundColor: 'var(--color-m-panel)', border: '1px solid var(--color-m-border)', color: 'var(--color-m-muted)' }}>
+                      清除對話
+                    </button>
+                  )}
                 </div>
                 <div className="flex gap-3 w-full">
                   <textarea
@@ -642,37 +769,53 @@ function App() {
                       </button>
                     </div>
                     <div className="flex gap-2 sm:gap-4">
-                      <input type="date" value={event.diary_date} onChange={(e) => { const n = [...summarizedEvents]; n[idx].diary_date = e.target.value; setSummarizedEvents(n); }} className="rounded p-1.5 text-sm focus:outline-none" style={s.input} />
-                      <input type="time" value={event.diary_time} onChange={(e) => { const n = [...summarizedEvents]; n[idx].diary_time = e.target.value; setSummarizedEvents(n); }} className="rounded p-1.5 text-sm focus:outline-none" style={s.input} />
+                      <input type="date" value={event.diary_date} onChange={(e) => updateEvent(idx, { diary_date: e.target.value })} className="rounded p-1.5 text-sm focus:outline-none" style={s.input} />
+                      <input type="time" value={event.diary_time} onChange={(e) => updateEvent(idx, { diary_time: e.target.value })} className="rounded p-1.5 text-sm focus:outline-none" style={s.input} />
                     </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                     <div className="col-span-2">
                       <label className="block text-xs font-medium mb-1" style={s.muted}>主題 (Topic)</label>
-                      <input type="text" value={event.topic} onChange={(e) => { const n = [...summarizedEvents]; n[idx].topic = e.target.value; setSummarizedEvents(n); }} className="w-full rounded p-2 focus:outline-none" style={s.input} />
+                      <input type="text" value={event.topic} onChange={(e) => updateEvent(idx, { topic: e.target.value })} className="w-full rounded p-2 focus:outline-none" style={s.input} />
                     </div>
                     <div>
                       <label className="block text-xs font-medium mb-1" style={s.muted}>情緒分數 (0-100)</label>
-                      <input type="number" value={isNaN(event.emotion_score) ? 0 : event.emotion_score} onChange={(e) => { const n = [...summarizedEvents]; n[idx].emotion_score = parseInt(e.target.value) || 0; setSummarizedEvents(n); }} className="w-full rounded p-2 focus:outline-none" style={s.input} />
+                      <input type="number" value={isNaN(event.emotion_score) ? 0 : event.emotion_score} onChange={(e) => updateEvent(idx, { emotion_score: Math.max(0, Math.min(100, parseInt(e.target.value) || 0)) })} className="w-full rounded p-2 focus:outline-none" style={s.input} />
                     </div>
                   </div>
 
                   <div>
                     <label className="block text-xs font-medium mb-1" style={s.muted}>關鍵字 (用逗號分隔)</label>
-                    <input type="text" value={event.keywords.join(', ')} onChange={(e) => { const n = [...summarizedEvents]; n[idx].keywords = e.target.value.split(',').map(s => s.trim()).filter(Boolean); setSummarizedEvents(n); }} className="w-full rounded p-2 focus:outline-none" style={s.input} />
+                    <input type="text" value={event.keywords.join(', ')} onChange={(e) => updateEvent(idx, { keywords: e.target.value.split(/[,，、]/).map(k => k.trim()).filter(Boolean) })} className="w-full rounded p-2 focus:outline-none" style={s.input} />
                   </div>
 
                   <div>
                     <label className="block text-xs font-medium mb-1" style={s.muted}>摘要總結</label>
-                    <textarea value={event.summary} onChange={(e) => { const n = [...summarizedEvents]; n[idx].summary = e.target.value; setSummarizedEvents(n); }} className="w-full h-20 rounded p-2 focus:outline-none resize-none custom-scrollbar" style={s.input} />
+                    <textarea value={event.summary} onChange={(e) => updateEvent(idx, { summary: e.target.value })} className="w-full h-20 rounded p-2 focus:outline-none resize-none custom-scrollbar" style={s.input} />
                   </div>
+
+                  {event.exact_quote && (
+                    <div>
+                      <label className="block text-xs font-medium mb-1" style={s.muted}>
+                        原文片段{event.quote_verified === false ? '（AI 沒有逐字引用，已改用最接近的原始段落）' : ''}
+                      </label>
+                      <p className="text-sm rounded p-2 whitespace-pre-wrap" style={{ ...s.input, opacity: 0.85 }}>{event.exact_quote}</p>
+                    </div>
+                  )}
                 </div>
               ))}
+
+              {pendingContextUpdate !== null && (
+                <div className="rounded-xl p-5 space-y-2" style={{ backgroundColor: 'var(--color-m-panel-alt)', border: '1px dashed var(--color-m-border)' }}>
+                  <label className="block text-sm font-semibold" style={s.accent1}>前情提要更新（確認歸檔後才會儲存，可修改）</label>
+                  <textarea value={pendingContextUpdate} onChange={(e) => setPendingContextUpdate(e.target.value)} maxLength={2000} className="w-full h-28 rounded p-2 text-sm focus:outline-none resize-none custom-scrollbar" style={s.input} />
+                </div>
+              )}
             </div>
 
             <div className="flex justify-end gap-3 mt-6 pt-4" style={{ borderTop: '1px solid var(--color-m-border)' }}>
-              <button onClick={() => setSummarizedEvents(null)} className="px-5 py-2.5 rounded-xl transition-colors" style={{ color: 'var(--color-m-muted)', backgroundColor: 'var(--color-m-panel-alt)' }}>
+              <button onClick={() => { setSummarizedEvents(null); setPendingContextUpdate(null); }} className="px-5 py-2.5 rounded-xl transition-colors" style={{ color: 'var(--color-m-muted)', backgroundColor: 'var(--color-m-panel-alt)' }}>
                 取消
               </button>
               <button onClick={handleArchive} className="px-5 py-2.5 font-bold rounded-xl transition-colors" style={s.btnPrimary}>
@@ -681,6 +824,15 @@ function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {openSource && (
+        <SourceViewer
+          apiBase={API_BASE}
+          token={session?.access_token || null}
+          source={openSource}
+          onClose={() => setOpenSource(null)}
+        />
       )}
 
       {/* ===== Privacy Modal ===== */}
@@ -697,20 +849,20 @@ function App() {
             </div>
 
             <div className="p-6 overflow-y-auto custom-scrollbar text-sm leading-relaxed space-y-4" style={{ color: 'var(--color-m-text)' }}>
-              <p>我們極度重視您的個人隱私與資料安全。為了確保您的記憶與日記內容不被未經授權的第三方（包含資料庫管理員）窺探，我們採取了以下措施：</p>
+              <p>我們重視您的個人隱私與資料安全。為了讓直接查看資料庫的人讀不到您的記憶與日記內容，我們採取了以下措施：</p>
               <div className="p-4 rounded-xl space-y-2" style={{ backgroundColor: 'var(--color-m-panel-alt)', border: '1px solid var(--color-m-border)' }}>
                 <h4 className="font-bold flex items-center gap-2" style={{ color: 'var(--color-m-accent1)' }}>
                   <span className="w-1.5 h-1.5 rounded-full inline-block" style={{ backgroundColor: 'var(--color-m-accent1)' }}></span>
-                  端到端應用層加密 (E2E Application-Level Encryption)
+                  伺服器端應用層加密 (Application-Level Encryption)
                 </h4>
-                <p style={s.muted}>所有您輸入的敏感文字內容，在離開伺服器並寫入資料庫之前，都會被自動轉換為不可讀的加密亂碼。即使資料庫管理員也無法肉眼解讀您的真實資料。</p>
+                <p style={s.muted}>日記原文、摘要、關鍵字、前情提要與人物側寫在寫入資料庫前會先加密，資料庫裡只看得到亂碼。解密金鑰只存在後端伺服器，因此這不是端到端加密：能存取後端伺服器的人仍然可以解密。人名本身以明文保存，用來比對人物。</p>
               </div>
               <div className="p-4 rounded-xl space-y-2" style={{ backgroundColor: 'var(--color-m-panel-alt)', border: '1px solid var(--color-m-border)' }}>
                 <h4 className="font-bold flex items-center gap-2" style={{ color: 'var(--color-m-accent2)' }}>
                   <span className="w-1.5 h-1.5 rounded-full inline-block" style={{ backgroundColor: 'var(--color-m-accent2)' }}></span>
                   AI 僅作分析用途
                 </h4>
-                <p style={s.muted}>只有當您進行對話檢索或編譯核心人物時，系統才會短暫解密並傳遞給 AI 分析。所有分析結果僅供您的帳號存取。</p>
+                <p style={s.muted}>當您聊天、歸檔、匯入日記或編譯核心人物時，相關內容會解密後送到 AI 服務（Cohere、Google Gemini）處理。分析結果只供您的帳號存取。</p>
               </div>
               <p className="text-xs text-center pt-2" style={s.muted}>感謝您的信任，MemoryAI 致力於提供一個安全可靠的數位大腦環境。</p>
             </div>

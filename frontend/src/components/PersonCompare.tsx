@@ -58,10 +58,10 @@ export default function PersonCompare({ token }: { token: string | null }) {
   const [names, setNames] = useState<string[]>([]);
   const [personA, setPersonA] = useState('');
   const [personB, setPersonB] = useState('');
-  const [persons, setPersons] = useState<ComparePerson[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState<{ key: string | null; persons: ComparePerson[]; error: string | null }>(
+    { key: null, persons: [], error: null }
+  );
   const [namesLoading, setNamesLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
 
   // 用人物總覽 API 取得可選的人物清單，跟總覽頁共用同一份「已編譯人物」白名單
   useEffect(() => {
@@ -85,12 +85,12 @@ export default function PersonCompare({ token }: { token: string | null }) {
 
   const samePersonSelection = Boolean(personA && personB && personA === personB);
 
+  const requestKey = personA && personB && personA !== personB ? `${personA}\u0000${personB}` : null;
+
   useEffect(() => {
-    if (!personA || !personB || personA === personB) return;
+    if (!requestKey) return;
 
     const controller = new AbortController();
-    setLoading(true);
-    setError(null);
     fetch(
       `${API_BASE}/api/graph/compare?person_a=${encodeURIComponent(personA)}&person_b=${encodeURIComponent(personB)}`,
       {
@@ -101,22 +101,27 @@ export default function PersonCompare({ token }: { token: string | null }) {
       .then(res => res.json())
       .then(fetched => {
         if (fetched && fetched.success) {
-          setPersons(fetched.persons || []);
+          setResult({ key: requestKey, persons: fetched.persons || [], error: null });
         } else {
-          setError(fetched?.error || '無法載入對比資料。');
+          setResult({ key: requestKey, persons: [], error: fetched?.error || fetched?.detail || '無法載入對比資料。' });
         }
       })
       .catch(err => {
         if (err?.name === 'AbortError') return;
         console.error('Person compare fetch error:', err);
-        setError('無法連線至後端以載入人物對比。');
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
+        setResult({ key: requestKey, persons: [], error: '無法連線至後端以載入人物對比。' });
       });
 
     return () => controller.abort();
-  }, [personA, personB, token]);
+  }, [requestKey, personA, personB, token]);
+
+  // Derived instead of set inside the effect: loading until the result for this pair arrives.
+  const loading = Boolean(requestKey) && result.key !== requestKey;
+  const persons = useMemo(
+    () => (result.key === requestKey ? result.persons : []),
+    [result, requestKey]
+  );
+  const error = result.key === requestKey ? result.error : null;
 
   const scoreRange = useMemo(() => {
     const scores = persons.map(p => p.avg_score).filter((s): s is number => s !== null);
@@ -213,11 +218,11 @@ export default function PersonCompare({ token }: { token: string | null }) {
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart data={mergedSeries} margin={{ top: 5, right: 20, left: -10, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="var(--color-m-border)" vertical={false} />
-                    <XAxis dataKey="month" tickFormatter={(m: any) => formatMonth(String(m))} stroke="var(--color-m-muted)" fontSize={11} />
+                    <XAxis dataKey="month" tickFormatter={(m) => formatMonth(String(m))} stroke="var(--color-m-muted)" fontSize={11} />
                     <YAxis domain={[0, 100]} stroke="var(--color-m-muted)" fontSize={11} width={32} />
                     <Tooltip
                       contentStyle={{ backgroundColor: 'var(--color-m-panel-alt)', borderColor: 'var(--color-m-border)', borderRadius: '8px' }}
-                      labelFormatter={(m: any) => formatMonth(String(m))}
+                      labelFormatter={(m) => formatMonth(String(m))}
                     />
                     <Line type="monotone" dataKey="a" name={persons[0].name} stroke="#5cb3a1" strokeWidth={2} dot={{ r: 2 }} connectNulls={false} />
                     <Line type="monotone" dataKey="b" name={persons[1].name} stroke="#8a88cc" strokeWidth={2} dot={{ r: 2 }} connectNulls={false} />

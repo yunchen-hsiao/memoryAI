@@ -22,8 +22,8 @@ export default function AuthScreen({ isDark, onToggleTheme }: AuthScreenProps) {
         }
       });
       if (error) throw error;
-    } catch (err: any) {
-      setError(err.message || 'Google 登入發生錯誤');
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : 'Google 登入發生錯誤');
       setLoading(false);
     }
   };
