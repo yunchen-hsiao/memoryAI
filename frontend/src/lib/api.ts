@@ -46,3 +46,17 @@ export async function apiFetch<T>(
 
   return payload as T;
 }
+
+/**
+ * Authorization header with a fresh Supabase access token.
+ * Tokens expire about every hour; long loops (batch import) must call this per request
+ * instead of reusing the token they started with. forceRefresh asks Supabase for a new one.
+ */
+export async function freshAuthHeader(forceRefresh = false): Promise<Record<string, string>> {
+  const { supabase } = await import('../supabase');
+  const { data } = forceRefresh
+    ? await supabase.auth.refreshSession()
+    : await supabase.auth.getSession();
+  const token = data.session?.access_token;
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
