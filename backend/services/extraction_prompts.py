@@ -29,8 +29,24 @@ _ANTI_HALLUCINATION = """【防止混淆】
 5. 輸出必須是合法 JSON：exact_quote 中的雙引號寫成 \\"，換行寫成 \\n。"""
 
 
-def build_extraction_prompt(source_label: str, source_text: str, life_context: str) -> str:
+def build_people_rules(known_people: list[str], titles: tuple[str, ...]) -> str:
+    """Tell the model how to name people that the diary only calls by a title."""
+    known = "、".join(known_people[:80]) if known_people else "（目前還沒有）"
+    return f"""【人物命名規則】
+日記常用稱謂指不同的人（{'、'.join(titles)}），不可以把稱謂本身當成人名，keywords 和 involved_people 裡不要出現單獨的稱謂。
+1. 優先使用本名：原文、前情提要或下面的已知人物（括號內是他的別稱，例如「資料庫教授」）能判斷是誰時，寫本名。
+2. 教授、老師、助教看不出本名時，依上下文判斷是哪門課，寫成「教授（課名）」，例如「教授（資料庫）」。
+3. 學姐、學長等看不出本名時，寫「學姐（未確定）」，不要猜。
+4. 已知人物：{known}
+   指的是同一人時請一字不差地沿用本名，不要另外取名。
+5. 真的無法判斷是哪一位時，寫「稱謂（未確定）」，例如「教授（未確定）」。"""
+
+
+def build_extraction_prompt(source_label: str, source_text: str, life_context: str,
+                            known_people: list[str] | None = None,
+                            titles: tuple[str, ...] = ()) -> str:
     schema = _EVENT_SCHEMA.format(emotion_guide=EMOTION_SCORE_GUIDE)
+    people_rules = build_people_rules(known_people or [], titles) if titles else ""
     return f"""你是記憶萃取專家，正在閱讀一部連續的個人日記。
 
 【前情提要 — 截至目前為止的背景，只用來理解人物與因果】
@@ -45,6 +61,8 @@ def build_extraction_prompt(source_label: str, source_text: str, life_context: s
 {{"__context_update__": "整合舊的前情提要與這次的新進展，用第一人稱、繁體中文、300 字以內，保留重要人物的現況、未完結的事件、目前的情緒與計畫。"}}
 
 {_ANTI_HALLUCINATION}
+
+{people_rules}
 
 只輸出 JSON 陣列，不要加說明或 ``` 標記。
 

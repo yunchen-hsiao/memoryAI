@@ -17,7 +17,7 @@ from services.background_jobs import JobConflict, JobStoreUnavailable, enqueue_b
 from services.extraction_prompts import build_extraction_prompt
 from services.llm import embed_document, generate
 from services.memory_writes import encrypted_memory_row, is_missing_column_error
-from services.settings import extraction_model
+from services.settings import extraction_model, is_unresolved_person, role_titles
 
 logger = logging.getLogger(__name__)
 
@@ -72,10 +72,30 @@ def _existing_hashes(supabase, user_id: str, date_str: str) -> set[str]:
     return hashes
 
 
+def known_people(supabase, user_id: str) -> list[str]:
+    """People for the prompt, with aliases: 「王大明（資料庫教授、教授（資料庫））」."""
+    try:
+        rows = supabase.table("entities").select("name, aliases").eq("user_id", user_id).execute().data or []
+    except Exception:  # noqa: BLE001 - aliases column is optional
+        try:
+            rows = supabase.table("entities").select("name").eq("user_id", user_id).execute().data or []
+        except Exception:  # noqa: BLE001
+            return []
+    people = []
+    for row in rows:
+        name = row.get("name")
+        if not name or is_unresolved_person(name):
+            continue
+        aliases = [a for a in (row.get("aliases") or []) if a]
+        people.append(f"{name}（{'、'.join(aliases[:4])}）" if aliases else name)
+    return sorted(people)
+
+
 def extract_events(supabase, user_id: str, source_label: str, source_text: str,
                    default_date: str | None) -> tuple[list[ExtractedEvent], str | None]:
     prompt = build_extraction_prompt(
-        source_label, source_text, life_context_service.get_life_context(supabase, user_id))
+        source_label, source_text, life_context_service.get_life_context(supabase, user_id),
+        known_people=known_people(supabase, user_id), titles=role_titles())
     last_error: Exception | None = None
     for _ in range(2):  # one more attempt if the JSON is broken
         raw = generate([{"role": "user", "content": prompt}], max_tokens=4000,
@@ -88,7 +108,7 @@ def extract_events(supabase, user_id: str, source_label: str, source_text: str,
 
 
 def queue_profile_update(supabase, user_id: str, events: list[ExtractedEvent]) -> str | None:
-    names = sorted({name for event in events for name in event.keywords})
+    names = sorted({name for event in events for name in event.keywords if not is_unresolved_person(name)})
     if not names:
         return None
     try:

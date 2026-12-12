@@ -21,7 +21,7 @@ from typing import Callable
 from security import decrypt_text, encrypt_text
 from services.llm import genai_client, with_retries
 from services.memory_index import fetch_all
-from services.settings import GENERIC_KEYWORDS, self_reference_names, utc_now_iso
+from services.settings import GENERIC_KEYWORDS, is_unresolved_person, self_reference_names, utc_now_iso
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +86,7 @@ def candidate_names(memories: list[dict], limit: int = 15) -> list[str]:
     counts: dict[str, int] = {}
     for memory in memories:
         for keyword in set(memory.get("keywords") or []):
-            if not keyword or len(keyword) > 10 or keyword in excluded:
+            if not keyword or len(keyword) > 20 or keyword in excluded or is_unresolved_person(keyword):
                 continue
             counts[keyword] = counts.get(keyword, 0) + 1
     ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
@@ -149,7 +149,8 @@ def update_entity_profiles(user_id: str, names: list[str],
                            pause_seconds: float = 0.0) -> dict:
     """(Re)build profiles for ``names``. One failure never stops the others."""
     excluded = self_reference_names() | GENERIC_KEYWORDS
-    names = [n.strip() for n in (names or []) if n and n.strip() and n.strip() not in excluded]
+    names = [n.strip() for n in (names or [])
+             if n and n.strip() and n.strip() not in excluded and not is_unresolved_person(n)]
     result = {"updated": 0, "skipped": 0, "failed": 0}
     if not names:
         return result
