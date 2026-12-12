@@ -4,6 +4,88 @@
 
 ---
 
+## 📅 2026-08-31 | 專案架構全面升級：可靠性、安全性與可觀測性
+
+### 核心架構重構 (Phase 3-4)
+
+這次更新實施了系統性的專案修復，大幅提升生產環境的可靠性、安全性與維運能力。完整的技術報告請見 `docs/PROJECT_REMEDIATION_REPORT.md`。
+
+### 🔐 安全性與設定管理 (Phase 1)
+
+- **啟動設定驗證**：後端啟動時嚴格檢查必要環境變數 (`GEMINI_API_KEY`、`COHERE_API_KEY`、`SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`、`ENCRYPTION_KEY`)，缺失時明確停止啟動，不再延後到 API 執行時才失敗。
+- **加密 Fail-Closed**：`security.py` 修正為當加密金鑰缺失或無效時直接拋錯，不再 fail-open 回傳原文，徹底消除明文保存風險。
+- **統一金鑰管理**：移除 `ADMIN_EMAIL` 明文例外；所有使用者的新資料一律加密，保留舊有明文資料的讀取相容性。
+- **環境變數正規化**：修正 `.env` 載入順序，確保所有 AI client 初始化前正確載入設定。
+
+### 📊 API 契約與輸入驗證 (Phase 2)
+
+- **統一錯誤處理**：主要後端 endpoint 改用標準 HTTP status (404、409、502、503)，不再把內部例外字串直接回傳。
+- **請求體驗證**：加入 Pydantic schema 驗證：
+  - 聊天：限制 message 12,000 字、history 30 筆。
+  - 記憶：限制 topic、summary、content、keywords、original_text 長度與數量。
+  - 情緒分數限制為 0～100、重要度為 1～5。
+  - 日期驗證與正規化為 `YYYY-MM-DD`、時間驗證為 `HH:MM` 或 `HH:MM:SS`、時區驗證為 IANA timezone。
+  - 批次匯入單筆限制為 100,000 字。
+- **前端統一 API Client** (`frontend/src/lib/api.ts`)：統一處理 HTTP status、`success` 欄位與 FastAPI `detail`。
+- **部分失敗處理**：歸檔與批次匯入遇到部分失敗時，正確顯示成功/失敗數量，失敗事件保留供重試，降低重複寫入風險。
+
+### 🗄️ 資料分頁、聚合與 Neo4j 一致性 (Phase 3)
+
+- **記憶時光機分頁**：`/api/memories` 改用 bounded cursor pagination，首次載入 30 筆，以 opaque cursor 安全分頁，避免全量載入與解密導致記憶體爆炸 (OOM)。
+- **Dashboard SQL 聚合**：新增 `get_dashboard_aggregates` RPC，將每日記憶數、平均情緒等不需解密的數值移到 PostgreSQL 聚合，大幅降低 API 延遲與記憶體使用。
+- **資料庫索引優化**：新增 `memories(user_id, diary_date, diary_time, id)` 時間軸複合 index 與 user-scoped embedding filter index。
+- **Neo4j 一致性同步**：
+  - 新增 `graph_sync_outbox` table 與 claim/lease/retry/complete RPC，以 durable outbox pattern 取代 request-local daemon thread。
+  - 新增 `backend/scripts/process_graph_outbox.py` worker，定期處理 outbox，失敗會退避重試，五次失敗後標記 failed。
+  - 新增 `backend/scripts/reconcile_graph.py`，比對 Supabase memory IDs 與 Neo4j Event IDs，清除孤兒並重新同步結構化資料。
+  - `graph_db.py` 新增 idempotent Event upsert、delete 與 orphan Keyword/Date cleanup。
+- **Migration**：新增 `backend/database/migrations/20260831_phase3_data_consistency.sql`。
+
+### 🚀 背景任務、部署與可觀測性 (Phase 4)
+
+- **持久化背景任務**：
+  - 新增 `background_jobs` table，支援 graph、entities、entity_profile job、progress、lease、attempts、retry 與完成狀態。
+  - web process 只建立 durable job，不再啟動 daemon thread。
+  - 新增 `backend/scripts/process_background_jobs.py` worker，以 database claim/lease 執行 subprocess 或 entity profile function。
+- **月度摘要持久化**：月度摘要改用 Supabase `monthly_summary_cache` table，不再依賴本機 `monthly_summaries_cache.json`，支援多實例部署。
+- **Health Endpoints**：
+  - `/health/live` liveness probe。
+  - `/health/ready` readiness probe，檢查 Supabase、Phase 3 graph outbox 與 Phase 4 background jobs table；Neo4j 不可用時回報 degraded，不阻擋核心服務。
+  - 保留 `/api/health` 作為向後相容 alias。
+- **Request ID**：新增 request ID middleware，接受合法 `X-Request-ID` 或自動產生，並在 response header 回傳。
+- **Structured Logging** (`backend/observability.py`)：使用 Python standard library JSON formatter，request log 包含 timestamp、level、method、path、status、duration 與 request ID，不寫入 token、secret、prompt 或日記內容。
+- **Docker 優化** (`backend/Dockerfile`)：
+  - 使用 `python:3.11-slim` base image。
+  - 建立非 root `app` user。
+  - 加入 `PYTHONUNBUFFERED` 與 `HEALTHCHECK /health/live` probe。
+- **Job Status API**：新增 `/api/jobs/{job_id}`，限制使用者只能查看自己的 background job 狀態。
+- **Migration**：新增 `backend/database/migrations/20260831_phase4_operations.sql`。
+
+### 文件與部署指南
+
+- **完整修正報告**：新增 `docs/PROJECT_REMEDIATION_REPORT.md`，記錄問題分級 (P0/P1/P2)、四個階段的修正內容、雲端操作清單與驗證結果。
+- **README 更新**：補充 migration 順序、worker command、health probe、staging/production secret 管理與 readiness 說明。
+
+### 驗證
+
+- Backend Python AST syntax check：通過 (18 個專案 Python 檔案)。
+- Backend module、worker imports：通過。
+- Health/request-ID smoke test：通過。
+- Frontend TypeScript/build：通過 (仍有約 1,190 kB bundle size 優化建議)。
+- Frontend ESLint：24 errors、2 warnings (既有專案問題，不影響 production build)。
+- `git diff --check`：通過。
+
+### 雲端部署需求
+
+此次更新需要執行 Supabase migrations 與設定 worker scheduler，詳見 `docs/PROJECT_REMEDIATION_REPORT.md` 第三、四階段的雲端操作清單。主要包含：
+
+1. 執行 `20260831_phase3_data_consistency.sql` 與 `20260831_phase4_operations.sql`。
+2. 設定 scheduler 定期執行 `process_graph_outbox.py` 與 `process_background_jobs.py`。
+3. 配置 liveness (`/health/live`) 與 readiness (`/health/ready`) probe。
+4. 為 staging 與 production 分別設定獨立 secrets、resource limits 與 log retention。
+
+---
+
 ## 📅 2026-08-04 | 人物分析、匯入與對比可靠性更新
 
 ### 人物分析與 Dashboard
