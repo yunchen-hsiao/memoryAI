@@ -23,6 +23,28 @@ GENERIC_KEYWORDS = frozenset({
 })
 
 
+# Titles the diary uses for *several different* people (「教授」 can be any professor).
+# A bare title is never treated as one person; it must be qualified, e.g. 「教授（資料庫）」
+# or replaced by a real name. Override with ROLE_TITLES=教授,學姐,... in .env.
+_DEFAULT_ROLE_TITLES = ("教授", "老師", "助教", "學姐", "學姊", "學長", "學弟", "學妹", "主管", "室友", "同事")
+UNSURE_MARKER = "未確定"
+
+
+def role_titles() -> tuple[str, ...]:
+    configured = os.environ.get("ROLE_TITLES", "")
+    titles = [item.strip() for item in configured.split(",") if item.strip()]
+    return tuple(titles) if titles else _DEFAULT_ROLE_TITLES
+
+
+def is_bare_role_title(name: str) -> bool:
+    return (name or "").strip() in role_titles()
+
+
+def is_unresolved_person(name: str) -> bool:
+    """Bare titles and 「學姐（未確定）」 style placeholders must not become people."""
+    return is_bare_role_title(name) or UNSURE_MARKER in (name or "")
+
+
 def app_timezone_name() -> str:
     return os.environ.get("APP_TIMEZONE", DEFAULT_TIMEZONE).strip() or DEFAULT_TIMEZONE
 
@@ -55,7 +77,7 @@ def self_reference_names() -> frozenset[str]:
 
 
 def clean_keywords(keywords: list | None) -> list[str]:
-    """Strip, de-duplicate (order kept) and drop self references / generic words."""
+    """Strip, de-duplicate (order kept) and drop self references, generic words and bare titles."""
     excluded = self_reference_names() | GENERIC_KEYWORDS
     seen: set[str] = set()
     cleaned: list[str] = []
@@ -63,7 +85,8 @@ def clean_keywords(keywords: list | None) -> list[str]:
         if not isinstance(keyword, str):
             continue
         value = keyword.strip()
-        if not value or value in excluded or value in seen or len(value) > 100:
+        if (not value or value in excluded or value in seen or len(value) > 100
+                or is_bare_role_title(value)):
             continue
         seen.add(value)
         cleaned.append(value)

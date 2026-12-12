@@ -10,6 +10,20 @@ entities.aliases 欄位目前預設為空陣列，保留作為未來手動維護
 """
 
 
+import re
+
+_QUALIFIED_RE = re.compile(r"^(?P<title>[^（(]+)[（(](?P<qualifier>[^）)]+)[）)]$")
+
+
+def derived_aliases(name: str) -> list[str]:
+    """「教授（資料庫）」 is also found as 「資料庫教授」「資料庫的教授」「資料庫課的教授」."""
+    match = _QUALIFIED_RE.match((name or "").strip())
+    if not match:
+        return []
+    title, qualifier = match.group("title").strip(), match.group("qualifier").strip()
+    return [f"{qualifier}{title}", f"{qualifier}的{title}", f"{qualifier}課的{title}", f"{qualifier}課{title}"]
+
+
 def resolve_mentioned_entities(message: str, entities: list[dict]) -> list[dict]:
     """
     比對訊息中是否包含任一 entity 的 name（或已手動維護的 aliases）。
@@ -34,7 +48,7 @@ def resolve_mentioned_entities(message: str, entities: list[dict]) -> list[dict]
         if not name or name in seen_names:
             continue
 
-        candidates = [name] + [
+        candidates = [name] + derived_aliases(name) + [
             a.strip() for a in (entity.get("aliases") or [])
             if a and isinstance(a, str) and len(a.strip()) >= 2
         ]

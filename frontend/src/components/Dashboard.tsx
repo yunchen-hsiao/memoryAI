@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar, Cell, Brush } from 'recharts';
 import { Brain, TrendingUp, PieChart as PieChartIcon, Calendar, Heart, Sparkles, Network, BookOpen, ArrowLeftRight } from 'lucide-react';
+import TitleCleanup from './TitleCleanup';
 import ReactMarkdown from 'react-markdown';
 import MemoryGraph from './MemoryGraph';
 import RelationshipHeatmap from './RelationshipHeatmap';
@@ -50,6 +51,7 @@ export default function Dashboard({ token }: DashboardProps) {
   const now = new Date();
   const [summaryYear, setSummaryYear] = useState(now.getFullYear());
   const [summaryMonth, setSummaryMonth] = useState(now.getMonth() + 1);
+  const [showTitleCleanup, setShowTitleCleanup] = useState(false);
   const [monthlySummary, setMonthlySummary] = useState<string | null>(null);
   const [summaryLoading, setSummaryLoading] = useState(false);
   const [summaryMemoryCount, setSummaryMemoryCount] = useState(0);
@@ -122,6 +124,7 @@ export default function Dashboard({ token }: DashboardProps) {
           <DashboardIcon size={28} />
           <h2 className="text-xl sm:text-2xl font-bold text-morandi-gradient whitespace-nowrap">大腦記憶儀表板</h2>
         </div>
+        <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
         <button
           onClick={handleBuildEntities}
           className="w-full sm:w-auto flex justify-center items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 rounded-lg border transition-colors text-xs sm:text-sm font-medium whitespace-nowrap"
@@ -129,6 +132,15 @@ export default function Dashboard({ token }: DashboardProps) {
         >
           重新編譯核心人物網
         </button>
+        <button
+          onClick={() => setShowTitleCleanup(true)}
+          className="w-full sm:w-auto flex justify-center items-center gap-1.5 px-3 sm:px-4 py-2 rounded-lg border transition-colors text-xs sm:text-sm font-medium whitespace-nowrap"
+          style={{ backgroundColor: 'var(--color-m-panel)', border: '1px solid var(--color-m-border)', color: 'var(--color-m-accent2)' }}
+        >
+          整理稱謂（教授、學姐…）
+        </button>
+        </div>
+        {showTitleCleanup && <TitleCleanup onClose={() => setShowTitleCleanup(false)} />}
       </div>
 
       {/* 該月日記回顧：等 AI 額度策略確定後把 SHOW_MONTHLY_REVIEW 改成 true */}
